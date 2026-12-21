@@ -36,19 +36,20 @@ fn grain(p: vec2<f32>) -> f32 {
 }
 
 @fragment
-fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_glass(vs_in: VsOut) -> @location(0) vec4<f32> {
     let size = g.rect_size_radius_intensity.xy;
     let radius = g.rect_size_radius_intensity.z;
     let intensity = g.rect_size_radius_intensity.w;
-    let local_p = (in.uv - 0.5) * size;
+    let local_p = (vs_in.uv - 0.5) * size;
     let sdf = rounded_box_sdf(local_p, size * 0.5, radius);
     let aa = 1.0 - smoothstep(-1.0, 1.0, sdf);
+
+    // Sample in uniform control flow before discarding outside the rounded rect.
+    let texel = 1.0 / max(size, vec2<f32>(1.0));
+    let blur = (kawase_blur(vs_in.uv, texel, 1.5) + kawase_blur(vs_in.uv, texel, 3.0)) * 0.5;
     if aa <= 0.001 {
         discard;
     }
-
-    let texel = 1.0 / max(size, vec2<f32>(1.0));
-    let blur = (kawase_blur(in.uv, texel, 1.5) + kawase_blur(in.uv, texel, 3.0)) * 0.5;
 
     // Adaptive dark glass tint absorbing ambient hue.
     var col = mix(blur, g.tint_color.rgb, 0.36 + 0.25 * intensity);
@@ -60,9 +61,9 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
     col += vec3<f32>(edge * (0.08 + 0.18 * rim_bias));
 
     // Pointer-reactive specular gleam.
-    let dist_ptr = length(local_p - g.pointer_local_time.xy);
-    col += vec3<f32>(exp(-dist_ptr * dist_ptr * 0.00018) * 0.09 * intensity);
+    let dist_cursor = length(local_p - g.pointer_local_time.xy);
+    col += vec3<f32>(exp(-dist_cursor * dist_cursor * 0.00018) * 0.09 * intensity);
 
-    col += vec3<f32>(grain(in.position.xy));
+    col += vec3<f32>(grain(vs_in.position.xy));
     return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), aa);
 }

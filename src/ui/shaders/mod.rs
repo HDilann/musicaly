@@ -232,3 +232,28 @@ impl shader::Primitive for AmbientMeshPrimitive {
         pass.draw(0..3, 0..1);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    fn validate_wgsl(name: &str, src: &str) {
+        let module = naga::front::wgsl::parse_str(src)
+            .unwrap_or_else(|e| panic!("WGSL parse failed for {name}:\n{}", e.emit_to_string(src)));
+        let mut validator = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::default(),
+        );
+        validator
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("WGSL validation failed for {name}: {e:?}"));
+    }
+
+    #[test]
+    fn ambient_mesh_wgsl_is_valid() {
+        validate_wgsl("ambient_mesh.wgsl", include_str!("ambient_mesh.wgsl"));
+    }
+
+    #[test]
+    fn liquid_glass_wgsl_is_valid() {
+        validate_wgsl("liquid_glass.wgsl", include_str!("liquid_glass.wgsl"));
+    }
+}

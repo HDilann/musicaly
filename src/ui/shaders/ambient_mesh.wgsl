@@ -23,11 +23,11 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> VsOut {
         vec2<f32>(-1.0, 1.0),
         vec2<f32>(3.0, 1.0),
     );
-    var out: VsOut;
+    var vs_out: VsOut;
     let p = pos[idx];
-    out.position = vec4<f32>(p, 0.0, 1.0);
-    out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
-    return out;
+    vs_out.position = vec4<f32>(p, 0.0, 1.0);
+    vs_out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    return vs_out;
 }
 
 fn orb_weight(uv: vec2<f32>, center: vec2<f32>, radius: f32) -> f32 {
@@ -42,8 +42,8 @@ fn hash12(p: vec2<f32>) -> f32 {
 }
 
 @fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let uv = in.uv;
+fn fs_main(vs_in: VsOut) -> @location(0) vec4<f32> {
+    let uv = vs_in.uv;
     let t = u.resolution_time_intensity.z * 0.14;
     let aspect = u.resolution_time_intensity.x / max(u.resolution_time_intensity.y, 1.0);
     let p = vec2<f32>((uv.x - 0.5) * aspect + 0.5, uv.y);
@@ -63,8 +63,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     col = mix(col, u.color_a.rgb, clamp(w1 * 0.95, 0.0, 1.0));
 
     // Soft pointer-reactive ambient gleam.
-    let ptr = vec2<f32>((u.pointer_xy.x - 0.5) * aspect + 0.5, u.pointer_xy.y);
-    let gleam = orb_weight(p, ptr, 0.38) * 0.055 * u.resolution_time_intensity.w;
+    let pointer_pos = vec2<f32>((u.pointer_xy.x - 0.5) * aspect + 0.5, u.pointer_xy.y);
+    let gleam = orb_weight(p, pointer_pos, 0.38) * 0.055 * u.resolution_time_intensity.w;
     col += vec3<f32>(gleam);
 
     // Soft cinematic vignette for crisp white text legibility.
@@ -73,7 +73,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     col *= vignette;
 
     // Subtle micro-dithering to eliminate 8-bit gradient banding.
-    let dither = (hash12(in.position.xy + fract(t) * 100.0) - 0.5) / 255.0;
+    let dither = (hash12(vs_in.position.xy + fract(t) * 100.0) - 0.5) / 255.0;
     col = clamp(col + vec3<f32>(dither), vec3<f32>(0.0), vec3<f32>(1.0));
 
     return vec4<f32>(col, 1.0);
