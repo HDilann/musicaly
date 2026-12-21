@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <!-- Minimalist monolinear waveform bars subtly forming lowercase "m" -->
+  <path d="M24 84V52C24 44.268 30.268 38 38 38C45.732 38 52 44.268 52 52V88" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M52 52C52 44.268 58.268 38 66 38C73.732 38 80 44.268 80 52V84" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M80 62C80 55.373 85.373 50 92 50C98.627 50 104 55.373 104 62V80" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

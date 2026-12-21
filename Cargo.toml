@@ -1,0 +1,94 @@
+[package]
+name = "musicaly"
+version = "0.1.0"
+edition = "2021"
+description = "Offline-first Windows desktop music player in 100% pure Rust with Liquid Glass UI"
+authors = ["Adi"]
+license = "MIT"
+rust-version = "1.82"
+
+[[bin]]
+name = "musicaly"
+path = "src/main.rs"
+
+[dependencies]
+# GUI & GPU shaders (wgpu backend)
+iced = { version = "0.13.1", default-features = false, features = [
+    "wgpu",
+    "tokio",
+    "image",
+    "svg",
+    "advanced",
+    "canvas",
+    "multi-window",
+    "fira-sans",
+] }
+
+# Audio decoding & playback (pure Rust)
+symphonia = { version = "0.5.5", default-features = false, features = [
+    "all",
+    "opt-simd",
+] }
+cpal = "0.15.3"
+ringbuf = "0.4.8"
+rubato = "0.16.2"
+
+# Metadata, artwork & image processing
+lofty = "0.22.4"
+image = { version = "0.25.10", default-features = false, features = [
+    "png",
+    "jpeg",
+    "webp",
+    "bmp",
+] }
+lru = "0.12.5"
+
+# Library persistence & file watching
+rusqlite = { version = "0.32.1", features = ["bundled"] }
+walkdir = "2.5.0"
+notify = "7.0.0"
+
+# Windows OS integration
+windows-sys = { version = "0.59.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+souvlaki = "0.8.3"
+tray-icon = "0.19.2"
+rfd = "0.15.4"
+raw-window-handle = "0.6.2"
+
+# Runtime, serialization, logging & utilities
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "sync", "time", "fs", "macros"] }
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "0.8.20"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter", "fmt"] }
+thiserror = "2.0.21"
+anyhow = "1.0.105"
+dirs = "6.0.0"
+parking_lot = "0.12.3"
+sha2 = "0.10.8"
+hex = "0.4.3"
+bytemuck = { version = "1.19.0", features = ["derive"] }
+
+[build-dependencies]
+winresource = "0.1.34"
+resvg = "0.45.1"
+tiny-skia = "0.11.4"
+ico = "0.4.0"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="28" y1="16" x2="228" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2B2420"/>
+      <stop offset="52%" stop-color="#171619"/>
+      <stop offset="100%" stop-color="#121E1B"/>
+    </linearGradient>
+    <radialGradient id="glowWarm" cx="24%" cy="22%" r="60%">
+      <stop offset="0%" stop-color="#C95A38" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#C95A38" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowCool" cx="82%" cy="84%" r="58%">
+      <stop offset="0%" stop-color="#2C6B5B" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#2C6B5B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="16" y1="16" x2="240" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.38"/>
+      <stop offset="35%" stop-color="#FFFFFF" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.04"/>
+    </linearGradient>
+  </defs>
+  <!-- Dark squircle body -->
+  <rect x="14" y="14" width="228" height="228" rx="56" fill="url(#bg)"/>
+  <rect x="14" y="14" width="228" height="228" rx="56" fill="url(#glowWarm)"/>
+  <rect x="14" y="14" width="228" height="228" rx="56" fill="url(#glowCool)"/>
+  <!-- Subtle glass rim highlight -->
+  <rect x="15.5" y="15.5" width="225" height="225" rx="54.5" stroke="url(#rim)" stroke-width="3"/>
+  <!-- Centered musicaly monolinear "m" waveform mark -->
+  <g transform="translate(52, 54) scale(1.18)">
+    <path d="M24 84V52C24 44.268 30.268 38 38 38C45.732 38 52 44.268 52 52V88" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M52 52C52 44.268 58.268 38 66 38C73.732 38 80 44.268 80 52V84" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M80 62C80 55.373 85.373 50 92 50C98.627 50 104 55.373 104 62V80" stroke="#FFFFFF" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>
