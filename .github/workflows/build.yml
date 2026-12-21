@@ -37,16 +37,57 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
-      - name: Upload musicaly.exe artifact
+      - name: Compile Inno Setup Installer
+        shell: pwsh
+        run: |
+          $candidates = @(
+            (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 7\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { $_ -and (Test-Path $_) }
+
+          $iscc = $candidates | Select-Object -First 1
+          if (-not $iscc) {
+            Write-Host "ISCC.exe not found; installing Inno Setup via Chocolatey..."
+            choco install innosetup -y --no-progress
+            $candidates = @(
+              (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 7\ISCC.exe",
+              "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+            ) | Where-Object { $_ -and (Test-Path $_) }
+            $iscc = $candidates | Select-Object -First 1
+          }
+
+          if (-not $iscc) {
+            throw "Failed to locate ISCC.exe after installation attempt."
+          }
+
+          $cargoToml = Get-Content -Path "Cargo.toml" -Raw
+          if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
+            $version = $Matches[1]
+          } else {
+            throw "Could not extract version from Cargo.toml"
+          }
+
+          Write-Host "Using ISCC: $iscc"
+          Write-Host "Building musicaly-setup.exe for version $version"
+          & $iscc "/DMyAppVersion=$version" "installer\musicaly.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC.exe failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Upload musicaly-setup.exe artifact
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: musicaly-windows-x64
-          path: target/release/musicaly.exe
+          name: musicaly-installer-windows-x64
+          path: dist/musicaly-setup.exe
           if-no-files-found: error
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3.1.0
         with:
-          files: target/release/musicaly.exe
+          files: dist/musicaly-setup.exe
           generate_release_notes: true

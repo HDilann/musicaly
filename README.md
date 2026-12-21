@@ -46,13 +46,18 @@ A lightweight, offline-first **Windows 10/11 (64-bit)** desktop music player bui
 
 This repository includes `.github/workflows/build.yml` targeting **`windows-latest`** (`x86_64-pc-windows-msvc`):
 - Runs `cargo check --all-targets`, `cargo test`, and `cargo build --release` with Cargo caching.
-- Uploads `musicaly.exe` as a workflow artifact on every push/PR to `main`.
-- Automatically publishes a GitHub Release with `musicaly.exe` attached when pushing a `v*` tag (e.g., `v0.1.0`).
-- Zero external CLI tools required (`build.rs` generates `musicaly.ico` from `assets/app_icon.svg` in pure Rust using `resvg`, `tiny-skia`, and `ico`).
+- Compiles the Windows Inno Setup installer (`dist\musicaly-setup.exe`) with version synced from `Cargo.toml`.
+- Uploads `dist\musicaly-setup.exe` as the `musicaly-installer-windows-x64` workflow artifact on every push/PR to `main`.
+- Automatically publishes a GitHub Release with `musicaly-setup.exe` attached when pushing a `v*` tag (e.g., `v0.1.0`).
+- Zero external CLI tools required during the Rust build (`build.rs` generates `musicaly.ico` from `assets/app_icon.svg` in pure Rust using `resvg`, `tiny-skia`, and `ico`).
 
-## Optional Windows Installer
+## Installing on Windows
 
-After building `target\release\musicaly.exe`, you can optionally compile `installer\musicaly.iss` using [Inno Setup](https://jrsoftware.org/isinfo.php).
+Download `musicaly-setup.exe` from the latest GitHub Release or the `musicaly-installer-windows-x64` workflow artifact and run it.
+
+- Installs per-user by default (no admin prompt required), with an optional dialog to install for all users.
+- Includes optional Desktop shortcut and *Open With / Audio File Associations* for common lossless and lossy audio formats.
+- Runtime diagnostics and panic logs are written to `%LOCALAPPDATA%\musicaly\logs\`.
 
 ## License
 

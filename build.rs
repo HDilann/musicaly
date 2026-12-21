@@ -19,6 +19,13 @@ fn main() {
         return;
     }
 
+    // Copy to a deterministic path for Inno Setup (SetupIconFile=..\target\musicaly.ico).
+    let manifest_dir =
+        PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".into()));
+    let target_dir = manifest_dir.join("target");
+    let _ = fs::create_dir_all(&target_dir);
+    let _ = fs::copy(&ico_path, target_dir.join("musicaly.ico"));
+
     let mut res = winresource::WindowsResource::new();
     res.set_icon(ico_path.to_str().expect("Valid UTF-8 icon path"));
     res.set("ProductName", "musicaly");
