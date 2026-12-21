@@ -333,9 +333,10 @@ fn fill_callback_buffer(
 
     if let Some(mut dsp) = shared.dsp.try_lock() {
         for frame in stereo_buf.chunks_exact_mut(2) {
-            dsp.process_stereo(&mut frame[0], &mut frame[1]);
-            frame[0] *= gain;
-            frame[1] *= gain;
+            let (left, right) = frame.split_at_mut(1);
+            dsp.process_stereo(&mut left[0], &mut right[0]);
+            left[0] *= gain;
+            right[0] *= gain;
         }
     } else {
         for s in &mut stereo_buf {

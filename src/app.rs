@@ -311,24 +311,27 @@ impl MusicalyApp {
                         self.toast = None;
                     }
                 }
-                if let Some(ref engine) = self.engine {
+                let engine_events: Vec<EngineEvent> = if let Some(ref engine) = self.engine {
                     self.position_secs = engine.position_secs();
-                    while let Some(ev) = engine.try_recv_event() {
-                        match ev {
-                            EngineEvent::TrackLoaded { duration_secs, .. } => {
-                                if duration_secs > 0.0 {
-                                    self.duration_secs = duration_secs;
-                                }
+                    std::iter::from_fn(|| engine.try_recv_event()).collect()
+                } else {
+                    Vec::new()
+                };
+                for ev in engine_events {
+                    match ev {
+                        EngineEvent::TrackLoaded { duration_secs, .. } => {
+                            if duration_secs > 0.0 {
+                                self.duration_secs = duration_secs;
                             }
-                            EngineEvent::TrackEnded => {
-                                self.advance_after_track_end();
-                            }
-                            EngineEvent::PlaybackError(err) => {
-                                self.show_toast(err);
-                            }
-                            EngineEvent::DeviceChanged(name) => {
-                                self.active_device = name;
-                            }
+                        }
+                        EngineEvent::TrackEnded => {
+                            self.advance_after_track_end();
+                        }
+                        EngineEvent::PlaybackError(err) => {
+                            self.show_toast(err);
+                        }
+                        EngineEvent::DeviceChanged(name) => {
+                            self.active_device = name;
                         }
                     }
                 }
@@ -364,21 +367,24 @@ impl MusicalyApp {
                     }
                 }
                 // Poll tray icon actions.
-                if let Some(tray) = &self.tray {
-                    while let Some(action) = tray.try_recv() {
-                        match action {
-                            TrayAction::Show => {
-                                if let Some(hwnd) = self.hwnd {
-                                    os_window::focus_window(hwnd);
-                                }
+                let tray_actions: Vec<TrayAction> = if let Some(tray) = &self.tray {
+                    std::iter::from_fn(|| tray.try_recv()).collect()
+                } else {
+                    Vec::new()
+                };
+                for action in tray_actions {
+                    match action {
+                        TrayAction::Show => {
+                            if let Some(hwnd) = self.hwnd {
+                                os_window::focus_window(hwnd);
                             }
-                            TrayAction::TogglePlay => self.toggle_play(),
-                            TrayAction::Next => self.next_track(),
-                            TrayAction::Previous => self.prev_track(),
-                            TrayAction::Quit => {
-                                self.persist_session();
-                                return iced::exit();
-                            }
+                        }
+                        TrayAction::TogglePlay => self.toggle_play(),
+                        TrayAction::Next => self.next_track(),
+                        TrayAction::Previous => self.prev_track(),
+                        TrayAction::Quit => {
+                            self.persist_session();
+                            return iced::exit();
                         }
                     }
                 }
@@ -1029,7 +1035,7 @@ impl MusicalyApp {
                         ))
                         .on_press(Message::ToggleMute),
                     slider(0.0..=1.0, self.config.volume, Message::SetVolume)
-                        .step(0.02)
+                        .step(0.02_f32)
                         .width(120),
                     text(format!("{:.0}%", self.config.volume * 100.0))
                         .size(11.5)

@@ -130,7 +130,7 @@ pub fn view<'a, M: Clone + 'a>(p: SettingsProps<'a, M>) -> Element<'a, M> {
     }
 
     // 10-band EQ
-    let on_band = std::rc::Rc::from(p.on_set_eq_band);
+    let on_band = std::rc::Rc::new(p.on_set_eq_band);
     let mut eq_bands = row![].spacing(8).align_y(Alignment::Center);
     for (i, label) in BAND_LABELS.iter().enumerate() {
         let val = p.config.eq.bands_db[i];
@@ -139,7 +139,7 @@ pub fn view<'a, M: Clone + 'a>(p: SettingsProps<'a, M>) -> Element<'a, M> {
             column![
                 text(format!("{val:+.0}")).size(10).color(theme::TEXT_MUTED),
                 slider(-12.0..=12.0, val, move |v| on_band_cb(i, v))
-                    .step(0.5)
+                    .step(0.5_f32)
                     .width(56),
                 text(*label).size(10).color(theme::TEXT_SECONDARY),
             ]
@@ -166,7 +166,7 @@ pub fn view<'a, M: Clone + 'a>(p: SettingsProps<'a, M>) -> Element<'a, M> {
                 .size(12)
                 .color(theme::TEXT_SECONDARY),
             slider(-12.0..=12.0, p.config.eq.preamp_db, p.on_set_preamp)
-                .step(0.5)
+                .step(0.5_f32)
                 .width(220),
         ]
         .spacing(12)
@@ -190,7 +190,7 @@ pub fn view<'a, M: Clone + 'a>(p: SettingsProps<'a, M>) -> Element<'a, M> {
             .size(12)
             .color(theme::TEXT_SECONDARY),
             slider(0.1..=1.0, p.config.glass_intensity, p.on_set_glass_intensity)
-                .step(0.02)
+                .step(0.02_f32)
                 .width(220),
         ]
         .spacing(12)

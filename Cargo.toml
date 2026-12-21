@@ -53,7 +53,9 @@ windows-sys = { version = "0.59.0", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_Security",
     "Win32_Storage_FileSystem",
+    "Win32_System_IO",
     "Win32_System_LibraryLoader",
     "Win32_System_Pipes",
     "Win32_System_Threading",
@@ -73,7 +75,6 @@ toml = "0.8.20"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter", "fmt"] }
 thiserror = "2.0.21"
-anyhow = "1.0.105"
 dirs = "6.0.0"
 parking_lot = "0.12.3"
 sha2 = "0.10.8"
