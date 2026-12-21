@@ -60,6 +60,9 @@ struct AmbientPipeline {
 
 impl AmbientPipeline {
     fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        crate::diagnostics::breadcrumb(&format!(
+            "ambient_mesh shader creating (format={format:?})"
+        ));
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ambient_mesh_shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("ambient_mesh.wgsl").into()),
@@ -125,6 +128,7 @@ impl AmbientPipeline {
             multiview: None,
         });
 
+        crate::diagnostics::breadcrumb("ambient_mesh shader created");
         Self {
             pipeline,
             uniform_buffer,

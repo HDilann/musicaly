@@ -161,6 +161,10 @@ impl MusicalyApp {
         let db = LibraryDb::open(&AppConfig::db_path())
             .map_err(|e| tracing::error!("SQLite open failed: {e}"))
             .ok();
+        crate::diagnostics::breadcrumb(&format!(
+            "sqlite db initialized (ok={})",
+            db.is_some()
+        ));
 
         let tracks = db
             .as_ref()
@@ -188,6 +192,10 @@ impl MusicalyApp {
         )
         .map_err(|e| tracing::error!("Audio engine start failed: {e}"))
         .ok();
+        crate::diagnostics::breadcrumb(&format!(
+            "audio engine initialized (ok={})",
+            engine.is_some()
+        ));
 
         let watcher = if config.music_folders.is_empty() {
             None
@@ -445,6 +453,11 @@ impl MusicalyApp {
                     self.smtc = Some(ctrl);
                     self.smtc_rx = Some(rx);
                 }
+                crate::diagnostics::breadcrumb(&format!(
+                    "DWM / SMTC / tray initialized (hwnd={hwnd}, smtc={}, tray={})",
+                    self.smtc.is_some(),
+                    self.tray.is_some()
+                ));
                 Task::none()
             }
             Message::WindowHandleReady(None) => Task::none(),

@@ -3,13 +3,13 @@
 mod app;
 mod audio;
 mod config;
+mod diagnostics;
 mod error;
 mod library;
 mod os;
 mod ui;
 
 use std::fs::{self, OpenOptions};
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -19,21 +19,13 @@ use crate::app::MusicalyApp;
 use crate::config::AppConfig;
 use crate::os::single_instance::{acquire_or_forward, spawn_ipc_listener, InstanceState};
 
-fn write_crash_log(message: &str) {
-    let _ = AppConfig::ensure_dirs();
-    let crash_path = AppConfig::logs_dir().join("crash.log");
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(crash_path) {
-        let _ = writeln!(file, "{message}");
-        let _ = file.flush();
-    }
-}
-
 fn install_panic_hook() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let msg = format!("PANIC: {info}");
-        write_crash_log(&msg);
+        diagnostics::crash_log(&msg);
         tracing::error!("{msg}");
+        diagnostics::show_error_dialog("musicaly — Crash Report", &msg);
         default_hook(info);
     }));
 }
@@ -69,22 +61,40 @@ fn init_logging() {
 }
 
 fn main() -> iced::Result {
-    init_logging();
+    diagnostics::breadcrumb("main entered");
     install_panic_hook();
+
+    init_logging();
+    diagnostics::breadcrumb("tracing initialized");
 
     tracing::info!("Starting musicaly v{}", env!("CARGO_PKG_VERSION"));
 
     let cli_path: Option<PathBuf> = std::env::args().nth(1).map(PathBuf::from);
+    diagnostics::breadcrumb(&format!(
+        "cli args parsed: has_path={}",
+        cli_path.is_some()
+    ));
 
     // Ensure single running instance and forward Open With file arguments.
     let _guard = match acquire_or_forward(cli_path.as_ref()) {
         InstanceState::Primary(guard) => guard,
-        InstanceState::Secondary => return Ok(()),
+        InstanceState::Secondary => {
+            diagnostics::breadcrumb("exiting as secondary instance (ERROR_ALREADY_EXISTS)");
+            return Ok(());
+        }
     };
 
     let ipc_rx = spawn_ipc_listener();
     let cfg = AppConfig::load();
+    diagnostics::breadcrumb("config loaded");
+
     let win_size = Size::new(cfg.window.width.max(680.0), cfg.window.height.max(480.0));
+    diagnostics::breadcrumb(&format!(
+        "starting iced window ({}x{}, WGPU_BACKEND={})",
+        win_size.width,
+        win_size.height,
+        std::env::var("WGPU_BACKEND").unwrap_or_else(|_| "default".into())
+    ));
 
     let result = iced::application("musicaly", MusicalyApp::update, MusicalyApp::view)
         .subscription(MusicalyApp::subscription)
@@ -102,8 +112,9 @@ fn main() -> iced::Result {
 
     if let Err(ref err) = result {
         let msg = format!("FATAL startup/runtime error: {err:?}");
-        write_crash_log(&msg);
+        diagnostics::crash_log(&msg);
         tracing::error!("{msg}");
+        diagnostics::show_error_dialog("musicaly — Startup Error", &msg);
     }
 
     result

@@ -42,6 +42,12 @@ pub fn acquire_or_forward(cli_path: Option<&PathBuf>) -> InstanceState {
     let handle = unsafe { CreateMutexW(std::ptr::null(), 1, wide.as_ptr()) };
     let last_err = unsafe { GetLastError() };
 
+    crate::diagnostics::breadcrumb(&format!(
+        "cli/single_instance check: handle_null={}, GetLastError={last_err}",
+        handle.is_null()
+    ));
+
+    // Only exit early when another instance explicitly already owns the mutex.
     if last_err == ERROR_ALREADY_EXISTS {
         if !handle.is_null() {
             unsafe {
