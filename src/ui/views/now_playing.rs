@@ -1,5 +1,7 @@
-use iced::widget::{button, column, container, image, row, text, Space};
-use iced::{Alignment, Color, ContentFit, Element, Length};
+use iced::border::Radius;
+use iced::mouse;
+use iced::widget::{button, column, container, image, mouse_area, row, stack, text, Space};
+use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Shadow, Vector};
 
 use crate::library::artwork::AmbientPalette;
 use crate::ui::theme;
@@ -8,6 +10,8 @@ use crate::ui::widgets::{glass_surface, icons, marquee};
 pub struct NowPlayingProps<'a, M> {
     pub has_library: bool,
     pub has_track: bool,
+    pub playing: bool,
+    pub cover_hover: f32,
     pub title: &'a str,
     pub artist: &'a str,
     pub spec_badge: String,
@@ -16,6 +20,9 @@ pub struct NowPlayingProps<'a, M> {
     pub glass_intensity: f32,
     pub on_add_folder: M,
     pub on_open_library: M,
+    pub on_toggle_play: M,
+    pub on_cover_hover: M,
+    pub on_cover_unhover: M,
 }
 
 pub fn view<'a, M: Clone + 'a>(p: NowPlayingProps<'a, M>) -> Element<'a, M> {
@@ -93,7 +100,7 @@ pub fn view<'a, M: Clone + 'a>(p: NowPlayingProps<'a, M>) -> Element<'a, M> {
     }
 
     let art_size = 360.0_f32;
-    let artwork: Element<'a, M> = if let Some(handle) = p.cover_handle {
+    let base_artwork: Element<'a, M> = if let Some(handle) = p.cover_handle {
         container(
             image(handle)
                 .width(art_size)
@@ -114,6 +121,72 @@ pub fn view<'a, M: Clone + 'a>(p: NowPlayingProps<'a, M>) -> Element<'a, M> {
             .into()
     };
 
+    // Interactive hover play/pause overlay (completely invisible when not hovered).
+    let hover_t = p.cover_hover.clamp(0.0, 1.0);
+    let artwork_stack: Element<'a, M> = if hover_t > 0.01 {
+        let circle_size = 64.0 + hover_t * 6.0;
+        let icon_size = 26.0 + hover_t * 2.0;
+        let glyph = if p.playing {
+            icons::pause(icon_size, Color::from_rgba(1.0, 1.0, 1.0, hover_t))
+        } else {
+            icons::play(icon_size, Color::from_rgba(1.0, 1.0, 1.0, hover_t))
+        };
+
+        let glass_circle = container(glyph)
+            .width(circle_size)
+            .height(circle_size)
+            .center_x(circle_size)
+            .center_y(circle_size)
+            .style(move |_theme| container::Style {
+                background: Some(Background::Color(Color::from_rgba(
+                    0.08,
+                    0.09,
+                    0.11,
+                    0.46 * hover_t,
+                ))),
+                border: Border {
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.34 * hover_t),
+                    width: 1.0,
+                    radius: Radius::from(999.0),
+                },
+                shadow: Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.35 * hover_t),
+                    offset: Vector::new(0.0, 8.0),
+                    blur_radius: 24.0,
+                },
+                text_color: Some(Color::WHITE),
+            });
+
+        let scrim = container(glass_circle)
+            .width(art_size)
+            .height(art_size)
+            .center_x(art_size)
+            .center_y(art_size)
+            .style(move |_theme| container::Style {
+                background: Some(Background::Color(Color::from_rgba(
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.28 * hover_t,
+                ))),
+                border: Border {
+                    radius: Radius::from(theme::COVER_RADIUS),
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            });
+
+        stack![base_artwork, scrim].into()
+    } else {
+        base_artwork
+    };
+
+    let interactive_artwork = mouse_area(artwork_stack)
+        .on_enter(p.on_cover_hover)
+        .on_exit(p.on_cover_unhover)
+        .on_press(p.on_toggle_play)
+        .interaction(mouse::Interaction::Pointer);
+
     // Left-aligned directly under the cover art edge, matching the reference.
     let meta_row = column![
         marquee::marquee_line(p.title, 36, 22.0, theme::TEXT_PRIMARY, true),
@@ -129,7 +202,7 @@ pub fn view<'a, M: Clone + 'a>(p: NowPlayingProps<'a, M>) -> Element<'a, M> {
     .width(art_size)
     .align_x(Alignment::Start);
 
-    let centerpiece = column![artwork, Space::with_height(18), meta_row]
+    let centerpiece = column![interactive_artwork, Space::with_height(18), meta_row]
         .align_x(Alignment::Center);
 
     container(centerpiece)

@@ -175,6 +175,89 @@ pub fn soft_limit(x: f32) -> f32 {
     }
 }
 
+/// Zero-allocation raised-cosine (S-curve) gain envelope for click-free
+/// pause, resume, track-switch, and seek transitions inside the audio callback.
+#[derive(Debug, Clone, Copy)]
+pub struct GainEnvelope {
+    current: f32,
+    start: f32,
+    target: f32,
+    elapsed_frames: u32,
+    total_frames: u32,
+    active: bool,
+}
+
+impl GainEnvelope {
+    pub fn new(initial: f32) -> Self {
+        let v = initial.clamp(0.0, 1.0);
+        Self {
+            current: v,
+            start: v,
+            target: v,
+            elapsed_frames: 0,
+            total_frames: 0,
+            active: false,
+        }
+    }
+
+    pub fn snap(&mut self, value: f32) {
+        let v = value.clamp(0.0, 1.0);
+        self.current = v;
+        self.start = v;
+        self.target = v;
+        self.elapsed_frames = 0;
+        self.total_frames = 0;
+        self.active = false;
+    }
+
+    pub fn ramp_to(&mut self, target: f32, sample_rate: u32, duration_ms: u32) {
+        let clamped_target = target.clamp(0.0, 1.0);
+        let frames = ((sample_rate as u64 * duration_ms as u64) / 1000) as u32;
+        if frames == 0 || (self.current - clamped_target).abs() < 0.0005 {
+            self.snap(clamped_target);
+            return;
+        }
+        self.start = self.current;
+        self.target = clamped_target;
+        self.elapsed_frames = 0;
+        self.total_frames = frames;
+        self.active = true;
+    }
+
+    #[inline]
+    pub fn next_gain(&mut self) -> f32 {
+        if !self.active {
+            return self.current;
+        }
+        self.elapsed_frames = self.elapsed_frames.saturating_add(1);
+        if self.elapsed_frames >= self.total_frames {
+            self.current = self.target;
+            self.active = false;
+            return self.current;
+        }
+        let t = self.elapsed_frames as f32 / self.total_frames as f32;
+        // Smooth raised-cosine S-curve with zero slope at both endpoints.
+        let shaped = 0.5 - 0.5 * (PI * t).cos();
+        self.current = self.start + (self.target - self.start) * shaped;
+        self.current
+    }
+
+    #[inline]
+    pub fn current(&self) -> f32 {
+        self.current
+    }
+
+    #[inline]
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    #[inline]
+    pub fn is_faded_out(&self) -> bool {
+        !self.active && self.current <= 0.0005
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,5 +284,29 @@ mod tests {
         dsp.process_stereo(&mut l, &mut r);
         assert!((l - 0.25).abs() < 1e-5);
         assert!((r + 0.25).abs() < 1e-5);
+    }
+
+    #[test]
+    fn gain_envelope_fades_smoothly_down_and_up() {
+        let mut env = GainEnvelope::new(1.0);
+        env.ramp_to(0.0, 48000, 10);
+        let mut last = env.current();
+        for _ in 0..480 {
+            let g = env.next_gain();
+            assert!(g <= last + 1e-5);
+            last = g;
+        }
+        assert!(env.is_faded_out());
+        assert_eq!(env.current(), 0.0);
+
+        env.ramp_to(1.0, 48000, 10);
+        let mut prev = env.current();
+        for _ in 0..480 {
+            let g = env.next_gain();
+            assert!(g + 1e-5 >= prev);
+            prev = g;
+        }
+        assert!((env.current() - 1.0).abs() < 1e-5);
+        assert!(!env.is_active());
     }
 }

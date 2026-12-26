@@ -93,6 +93,8 @@ pub struct AppConfig {
     pub wasapi_mode: WasapiMode,
     pub crossfade_secs: f32,
     pub gapless: bool,
+    pub fade_on_pause: bool,
+    pub fade_duration_ms: u32,
     pub volume: f32,
     pub muted: bool,
     pub shuffle: bool,
@@ -119,6 +121,8 @@ impl Default for AppConfig {
             wasapi_mode: WasapiMode::Shared,
             crossfade_secs: 0.0,
             gapless: true,
+            fade_on_pause: true,
+            fade_duration_ms: 200,
             volume: 0.80,
             muted: false,
             shuffle: false,
@@ -176,6 +180,7 @@ impl AppConfig {
                 Ok(mut cfg) => {
                     cfg.volume = cfg.volume.clamp(0.0, 1.0);
                     cfg.crossfade_secs = cfg.crossfade_secs.clamp(0.0, 8.0);
+                    cfg.fade_duration_ms = cfg.fade_duration_ms.clamp(20, 1000);
                     cfg.glass_intensity = cfg.glass_intensity.clamp(0.1, 1.0);
                     return cfg;
                 }

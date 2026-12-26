@@ -96,7 +96,19 @@ pub fn view<'a, M: Clone + 'a>(p: QueueDrawerProps<'a, M>) -> Element<'a, M> {
     }
 
     glass_surface::glass_panel(
-        column![header, scrollable(list).height(Length::Fill)].spacing(12),
+        column![
+            header,
+            scrollable(iced::widget::container(list).padding(iced::Padding {
+                top: 0.0,
+                right: 12.0,
+                bottom: 24.0,
+                left: 0.0,
+            }))
+            .height(Length::Fill)
+            .direction(scrollable::Direction::Vertical(theme::glass_scrollbar()))
+            .style(theme::glass_scrollable_style),
+        ]
+        .spacing(12),
         330.0,
         p.glass_intensity,
     )

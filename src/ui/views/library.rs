@@ -3,7 +3,7 @@ use iced::{Alignment, Color, Element, Length};
 
 use crate::library::db::{PlaylistRecord, TrackRecord};
 use crate::ui::theme;
-use crate::ui::widgets::icons;
+use crate::ui::widgets::{icons, marquee};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LibraryTab {
@@ -51,12 +51,12 @@ pub fn view<'a, M: Clone + 'a>(p: LibraryProps<'a, M>) -> Element<'a, M> {
         (LibraryTab::Favorites, "Favorites"),
     ];
 
-    let mut tab_row = row![].spacing(6).align_y(Alignment::Center);
+    let mut tab_row = row![].spacing(4).align_y(Alignment::Center);
     for (tab, label) in tabs {
         let active = p.tab == tab;
         tab_row = tab_row.push(
-            button(text(label).size(12.5))
-                .padding([6, 13])
+            button(text(label).size(12.0))
+                .padding([5, 11])
                 .style(move |_theme, status| {
                     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
                     theme::pill_button_style(active, hovered)
@@ -65,11 +65,11 @@ pub fn view<'a, M: Clone + 'a>(p: LibraryProps<'a, M>) -> Element<'a, M> {
         );
     }
 
-    let search_box = text_input("Search title, artist, album, format…", p.search)
+    let search_box = text_input("Search…", p.search)
         .on_input(p.on_search)
-        .padding([7, 12])
-        .width(240)
-        .size(13)
+        .padding([6, 12])
+        .width(Length::FillPortion(2))
+        .size(12.5)
         .style(|_theme, _status| text_input::Style {
             background: iced::Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.08)),
             border: iced::Border {
@@ -84,32 +84,35 @@ pub fn view<'a, M: Clone + 'a>(p: LibraryProps<'a, M>) -> Element<'a, M> {
         });
 
     let header = row![
-        button(text("Now Playing").size(12.5))
-            .padding([6, 12])
+        button(text("Now Playing").size(12.0))
+            .padding([5, 11])
             .style(|_theme, status| {
                 let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
                 theme::pill_button_style(false, hovered)
             })
             .on_press(p.on_back),
-        tab_row,
-        Space::with_width(Length::Fill),
+        scrollable(tab_row)
+            .direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::hidden(),
+            ))
+            .width(Length::FillPortion(5)),
         search_box,
         button(
             row![
                 icons::folder(14.0, Color::WHITE),
-                text("Add").size(12.5).color(Color::WHITE),
+                text("Add").size(12.0).color(Color::WHITE),
             ]
             .spacing(6)
             .align_y(Alignment::Center)
         )
-        .padding([6, 12])
+        .padding([5, 11])
         .style(|_theme, status| {
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
             theme::pill_button_style(true, hovered)
         })
         .on_press(p.on_add_folder),
     ]
-    .spacing(10)
+    .spacing(8)
     .align_y(Alignment::Center);
 
     let sort_bar = row![
@@ -181,31 +184,35 @@ pub fn view<'a, M: Clone + 'a>(p: LibraryProps<'a, M>) -> Element<'a, M> {
             let row_btn = button(
                 row![
                     column![
-                        text(track.display_title().to_string())
-                            .size(13.5)
-                            .color(if is_current {
+                        marquee::marquee_line(
+                            track.display_title(),
+                            46,
+                            13.5,
+                            if is_current {
                                 Color::WHITE
                             } else {
                                 theme::TEXT_PRIMARY
-                            }),
-                        text(format!(
-                            "{} • {}",
-                            track.display_artist(),
-                            track.display_album()
-                        ))
-                        .size(11.5)
-                        .color(theme::TEXT_SECONDARY),
+                            },
+                            is_current,
+                        ),
+                        marquee::marquee_line(
+                            &format!("{} • {}", track.display_artist(), track.display_album()),
+                            56,
+                            11.5,
+                            theme::TEXT_SECONDARY,
+                            false,
+                        ),
                     ]
                     .spacing(1)
-                    .width(Length::FillPortion(5)),
-                    text(track.spec_badge())
+                    .width(Length::FillPortion(6)),
+                    text(marquee::truncate_text(&track.spec_badge(), 22))
                         .size(11)
                         .color(theme::TEXT_MUTED)
                         .width(Length::FillPortion(2)),
                     text(theme::format_time(track.duration_secs))
                         .size(12)
                         .color(theme::TEXT_SECONDARY)
-                        .width(64),
+                        .width(56),
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center)
@@ -235,21 +242,38 @@ pub fn view<'a, M: Clone + 'a>(p: LibraryProps<'a, M>) -> Element<'a, M> {
             })
             .on_press((p.on_toggle_fav)(tid));
 
-            list = list.push(row![row_btn, fav_btn].spacing(4).align_y(Alignment::Center));
+            list = list.push(row![row_btn, fav_btn].spacing(6).align_y(Alignment::Center));
         }
     }
+
+    // Generous right padding (24px) keeps Like buttons clear of the scrollbar,
+    // and bottom padding (110px) prevents the final row from hiding behind the dock.
+    let padded_list = container(list).padding(iced::Padding {
+        top: 2.0,
+        right: 24.0,
+        bottom: 110.0,
+        left: 0.0,
+    });
 
     let body = container(
         column![
             header,
             sort_bar,
-            scrollable(list).height(Length::Fill),
+            scrollable(padded_list)
+                .height(Length::Fill)
+                .direction(scrollable::Direction::Vertical(theme::glass_scrollbar()))
+                .style(theme::glass_scrollable_style),
         ]
         .spacing(12),
     )
     .width(Length::Fill)
     .height(Length::Fill)
-    .padding([12, 22])
+    .padding(iced::Padding {
+        top: 12.0,
+        right: 12.0,
+        bottom: 0.0,
+        left: 22.0,
+    })
     .style(move |_| theme::glass_card_style(20.0, p.glass_intensity));
 
     container(body)

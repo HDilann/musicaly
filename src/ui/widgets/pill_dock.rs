@@ -126,15 +126,12 @@ pub fn pill_dock<'a, M: Clone + 'a>(p: PillDockProps<'a, M>) -> Element<'a, M> {
     };
 
     let mini_meta = column![
-        marquee::marquee_line(p.title, 28, 13.5, theme::TEXT_PRIMARY, true),
-        marquee::marquee_line(p.artist, 30, 12.0, theme::TEXT_SECONDARY, false),
+        marquee::marquee_line(p.title, 26, 13.5, theme::TEXT_PRIMARY, true),
+        marquee::marquee_line(p.artist, 28, 12.0, theme::TEXT_SECONDARY, false),
     ]
     .spacing(1);
 
-    let center_zone = row![
-        thumb,
-        mini_meta,
-        Space::with_width(Length::Fill),
+    let track_actions = row![
         dock_btn(
             icons::heart(
                 16.0,
@@ -162,7 +159,18 @@ pub fn pill_dock<'a, M: Clone + 'a>(p: PillDockProps<'a, M>) -> Element<'a, M> {
             7
         ),
     ]
-    .spacing(10)
+    .spacing(2)
+    .align_y(Alignment::Center);
+
+    // Tightly group thumbnail + metadata + actions with balanced outer margins
+    // so there is never an awkward stretched void at wide resolutions.
+    let center_zone = row![
+        Space::with_width(Length::Fill),
+        row![thumb, mini_meta, Space::with_width(14), track_actions]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        Space::with_width(Length::Fill),
+    ]
     .align_y(Alignment::Center)
     .width(Length::Fill);
 

@@ -1,6 +1,6 @@
 use iced::border::Radius;
-use iced::widget::container;
-use iced::{Background, Border, Color, Shadow, Vector};
+use iced::widget::{container, scrollable, toggler};
+use iced::{Background, Border, Color, Shadow, Theme, Vector};
 
 use crate::library::artwork::AmbientPalette;
 
@@ -140,6 +140,126 @@ pub fn window_control_style(is_close: bool, hovered: bool) -> iced::widget::butt
             ..Border::default()
         },
         shadow: Shadow::default(),
+    }
+}
+
+pub fn glass_scrollbar() -> scrollable::Scrollbar {
+    scrollable::Scrollbar::new()
+        .width(6.0)
+        .scroller_width(5.0)
+        .margin(2.0)
+}
+
+/// Custom thin Liquid Glass scrollbar style matching `iced 0.13.1`.
+pub fn glass_scrollable_style(_theme: &Theme, status: scrollable::Status) -> scrollable::Style {
+    let scroller_color = match status {
+        scrollable::Status::Active => Color::from_rgba(1.0, 1.0, 1.0, 0.18),
+        scrollable::Status::Hovered {
+            is_vertical_scrollbar_hovered,
+            is_horizontal_scrollbar_hovered,
+        } => {
+            if is_vertical_scrollbar_hovered || is_horizontal_scrollbar_hovered {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.42)
+            } else {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.24)
+            }
+        }
+        scrollable::Status::Dragged {
+            is_vertical_scrollbar_dragged,
+            is_horizontal_scrollbar_dragged,
+        } => {
+            if is_vertical_scrollbar_dragged || is_horizontal_scrollbar_dragged {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.56)
+            } else {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.30)
+            }
+        }
+    };
+
+    let rail = scrollable::Rail {
+        background: Some(Background::Color(Color::TRANSPARENT)),
+        border: Border::default(),
+        scroller: scrollable::Scroller {
+            color: scroller_color,
+            border: Border {
+                radius: Radius::from(999.0),
+                ..Border::default()
+            },
+        },
+    };
+
+    scrollable::Style {
+        container: container::Style::default(),
+        vertical_rail: rail,
+        horizontal_rail: rail,
+        gap: None,
+    }
+}
+
+/// Liquid Glass toggle switch style matching `iced 0.13.1`.
+pub fn glass_toggler_style(_theme: &Theme, status: toggler::Status) -> toggler::Style {
+    let (bg, fg, border_col) = match status {
+        toggler::Status::Active { is_toggled } => {
+            if is_toggled {
+                (
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.34),
+                    Color::WHITE,
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.48),
+                )
+            } else {
+                (
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.10),
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.72),
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.18),
+                )
+            }
+        }
+        toggler::Status::Hovered { is_toggled } => {
+            if is_toggled {
+                (
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.44),
+                    Color::WHITE,
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.62),
+                )
+            } else {
+                (
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.16),
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.90),
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.28),
+                )
+            }
+        }
+        toggler::Status::Disabled => (
+            Color::from_rgba(1.0, 1.0, 1.0, 0.05),
+            Color::from_rgba(1.0, 1.0, 1.0, 0.32),
+            Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+        ),
+    };
+
+    toggler::Style {
+        background: bg,
+        background_border_width: 1.0,
+        background_border_color: border_col,
+        foreground: fg,
+        foreground_border_width: 0.0,
+        foreground_border_color: Color::TRANSPARENT,
+    }
+}
+
+pub fn glass_tooltip_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color::from_rgba(0.08, 0.09, 0.11, 0.92))),
+        border: Border {
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.16),
+            width: 1.0,
+            radius: Radius::from(8.0),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.40),
+            offset: Vector::new(0.0, 4.0),
+            blur_radius: 12.0,
+        },
+        text_color: Some(TEXT_PRIMARY),
     }
 }
 

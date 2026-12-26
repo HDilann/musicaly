@@ -11,7 +11,7 @@ use parking_lot::Mutex;
 
 use crate::audio::buffer::{create_audio_ringbuf, pop_samples_or_silence, push_samples};
 use crate::audio::decoder::AudioDecoder;
-use crate::audio::dsp::DspChain;
+use crate::audio::dsp::{DspChain, GainEnvelope};
 use crate::audio::resampler::StereoResampler;
 use crate::config::{EqConfig, WasapiMode};
 use crate::error::{MusicalyError, Result};
@@ -37,35 +37,64 @@ enum AudioCommand {
         start_secs: f64,
         autoplay: bool,
         replay_gain_db: f32,
+        smooth_switch: bool,
     },
     Play,
     Pause,
     Stop,
     Seek(f64),
     SetEq(EqConfig),
+    SetFade {
+        enabled: bool,
+        duration_ms: u32,
+    },
     SetDevice(Option<String>, WasapiMode),
     SetFfmpegPath(Option<PathBuf>),
     Shutdown,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FadeAction {
+    None,
+    PauseWhenZero,
+}
+
+struct FadeController {
+    envelope: GainEnvelope,
+    action: FadeAction,
+}
+
 pub struct SharedAudioState {
+    /// User-visible playback intent (true while playing, immediately false on pause).
     pub playing: AtomicBool,
+    /// True while audio callback should pull samples (stays true during pause fade-out).
+    output_active: AtomicBool,
     pub muted: AtomicBool,
+    pub fade_on_pause: AtomicBool,
+    pub fade_duration_ms: AtomicU32,
     volume_bits: AtomicU32,
     position_frames: AtomicU64,
     output_sample_rate: AtomicU32,
     pub dsp: Mutex<DspChain>,
+    fade: Mutex<FadeController>,
 }
 
 impl SharedAudioState {
     fn new(sample_rate: u32) -> Self {
         Self {
             playing: AtomicBool::new(false),
+            output_active: AtomicBool::new(false),
             muted: AtomicBool::new(false),
+            fade_on_pause: AtomicBool::new(true),
+            fade_duration_ms: AtomicU32::new(200),
             volume_bits: AtomicU32::new(0.8_f32.to_bits()),
             position_frames: AtomicU64::new(0),
             output_sample_rate: AtomicU32::new(sample_rate),
             dsp: Mutex::new(DspChain::new(sample_rate)),
+            fade: Mutex::new(FadeController {
+                envelope: GainEnvelope::new(0.0),
+                action: FadeAction::None,
+            }),
         }
     }
 
@@ -98,12 +127,21 @@ impl AudioEngine {
         volume: f32,
         muted: bool,
         eq: EqConfig,
+        fade_on_pause: bool,
+        fade_duration_ms: u32,
         ffmpeg_path: Option<PathBuf>,
     ) -> Result<Self> {
         let shared = Arc::new(SharedAudioState::new(48000));
         shared.set_volume(volume);
         shared.muted.store(muted, Ordering::Relaxed);
-        shared.dsp.lock().configure(eq.enabled, eq.preamp_db, eq.bands_db);
+        shared.fade_on_pause.store(fade_on_pause, Ordering::Relaxed);
+        shared
+            .fade_duration_ms
+            .store(fade_duration_ms.clamp(20, 1000), Ordering::Relaxed);
+        shared
+            .dsp
+            .lock()
+            .configure(eq.enabled, eq.preamp_db, eq.bands_db);
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<AudioCommand>();
         let (events_tx, events_rx) = mpsc::channel::<EngineEvent>();
@@ -138,12 +176,32 @@ impl AudioEngine {
         devices.filter_map(|d| d.name().ok()).collect()
     }
 
-    pub fn load(&self, path: PathBuf, start_secs: f64, autoplay: bool, replay_gain_db: f32) {
+    pub fn load(
+        &self,
+        path: PathBuf,
+        start_secs: f64,
+        autoplay: bool,
+        replay_gain_db: f32,
+        smooth_switch: bool,
+    ) {
         let _ = self.cmd_tx.send(AudioCommand::Load {
             path,
             start_secs,
             autoplay,
             replay_gain_db,
+            smooth_switch,
+        });
+    }
+
+    pub fn set_fade(&self, enabled: bool, duration_ms: u32) {
+        let clamped = duration_ms.clamp(20, 1000);
+        self.shared.fade_on_pause.store(enabled, Ordering::Relaxed);
+        self.shared
+            .fade_duration_ms
+            .store(clamped, Ordering::Relaxed);
+        let _ = self.cmd_tx.send(AudioCommand::SetFade {
+            enabled,
+            duration_ms: clamped,
         });
     }
 
@@ -308,7 +366,7 @@ fn fill_callback_buffer(
     cons: &mut crate::audio::buffer::AudioConsumer,
     shared: &SharedAudioState,
 ) {
-    if !shared.playing.load(Ordering::Relaxed) {
+    if !shared.output_active.load(Ordering::Relaxed) {
         out.fill(0.0);
         return;
     }
@@ -317,35 +375,55 @@ fn fill_callback_buffer(
     let frames = out.len() / ch;
     let stereo_needed = frames * 2;
 
-    // Small stack-friendly staging buffer for typical audio callback sizes.
-    let mut stereo_buf = vec![0.0_f32; stereo_needed];
-    let read = pop_samples_or_silence(cons, &mut stereo_buf);
+    // Zero-allocation stack buffer for standard callback sizes; heap fallback only if huge.
+    let mut stack_buf = [0.0_f32; 4096];
+    let mut heap_buf = Vec::new();
+    let stereo_buf: &mut [f32] = if stereo_needed <= stack_buf.len() {
+        &mut stack_buf[..stereo_needed]
+    } else {
+        heap_buf.resize(stereo_needed, 0.0);
+        &mut heap_buf[..stereo_needed]
+    };
+
+    let read = pop_samples_or_silence(cons, stereo_buf);
     let frames_read = (read / 2) as u64;
     shared
         .position_frames
         .fetch_add(frames_read, Ordering::Relaxed);
 
-    let gain = if shared.muted.load(Ordering::Relaxed) {
+    let base_gain = if shared.muted.load(Ordering::Relaxed) {
         0.0
     } else {
         shared.volume()
     };
 
+    // Apply per-sample smooth S-curve gain envelope if lock available.
+    if let Some(mut fade) = shared.fade.try_lock() {
+        for frame in stereo_buf.chunks_exact_mut(2) {
+            let env = fade.envelope.next_gain();
+            let g = base_gain * env;
+            frame[0] *= g;
+            frame[1] *= g;
+        }
+        if fade.action == FadeAction::PauseWhenZero && fade.envelope.is_faded_out() {
+            fade.action = FadeAction::None;
+            shared.output_active.store(false, Ordering::Relaxed);
+        }
+    } else {
+        for s in stereo_buf.iter_mut() {
+            *s *= base_gain;
+        }
+    }
+
     if let Some(mut dsp) = shared.dsp.try_lock() {
         for frame in stereo_buf.chunks_exact_mut(2) {
             let (left, right) = frame.split_at_mut(1);
             dsp.process_stereo(&mut left[0], &mut right[0]);
-            left[0] *= gain;
-            right[0] *= gain;
-        }
-    } else {
-        for s in &mut stereo_buf {
-            *s *= gain;
         }
     }
 
     if ch == 2 {
-        out[..stereo_needed].copy_from_slice(&stereo_buf);
+        out[..stereo_needed].copy_from_slice(stereo_buf);
     } else if ch == 1 {
         for (i, sample) in out.iter_mut().take(frames).enumerate() {
             *sample = 0.5 * (stereo_buf[i * 2] + stereo_buf[i * 2 + 1]);
@@ -396,7 +474,22 @@ fn audio_worker(
                     start_secs,
                     autoplay,
                     replay_gain_db,
+                    smooth_switch,
                 } => {
+                    let fade_enabled = shared.fade_on_pause.load(Ordering::Relaxed);
+                    let fade_ms = shared.fade_duration_ms.load(Ordering::Relaxed);
+                    let out_sr = shared.output_sample_rate.load(Ordering::Relaxed);
+
+                    // Brief smooth fade-out when manually switching tracks mid-playback.
+                    if smooth_switch && fade_enabled && shared.output_active.load(Ordering::Relaxed) {
+                        {
+                            let mut fade = shared.fade.lock();
+                            fade.action = FadeAction::None;
+                            fade.envelope.ramp_to(0.0, out_sr, fade_ms.min(260));
+                        }
+                        thread::sleep(Duration::from_millis(fade_ms.min(260) as u64));
+                    }
+
                     pending.clear();
                     pending_offset = 0;
                     eof_sent = false;
@@ -418,14 +511,30 @@ fn audio_worker(
                             if start_secs > 0.1 {
                                 let _ = dec.seek(start_secs);
                             }
-                            let out_sr = shared.output_sample_rate.load(Ordering::Relaxed);
+                            let cur_sr = shared.output_sample_rate.load(Ordering::Relaxed);
                             shared
                                 .position_frames
-                                .store((start_secs.max(0.0) * out_sr as f64) as u64, Ordering::Relaxed);
+                                .store((start_secs.max(0.0) * cur_sr as f64) as u64, Ordering::Relaxed);
 
-                            resampler = Some(StereoResampler::new(info.sample_rate, out_sr));
+                            resampler = Some(StereoResampler::new(info.sample_rate, cur_sr));
                             decoder = Some(dec);
+
+                            {
+                                let mut fade = shared.fade.lock();
+                                fade.action = FadeAction::None;
+                                if autoplay {
+                                    if fade_enabled {
+                                        fade.envelope.snap(0.0);
+                                        fade.envelope.ramp_to(1.0, cur_sr, fade_ms);
+                                    } else {
+                                        fade.envelope.snap(1.0);
+                                    }
+                                } else {
+                                    fade.envelope.snap(0.0);
+                                }
+                            }
                             shared.playing.store(autoplay, Ordering::Relaxed);
+                            shared.output_active.store(autoplay, Ordering::Relaxed);
 
                             let _ = events_tx.send(EngineEvent::TrackLoaded {
                                 path,
@@ -438,6 +547,7 @@ fn audio_worker(
                         Err(err) => {
                             decoder = None;
                             shared.playing.store(false, Ordering::Relaxed);
+                            shared.output_active.store(false, Ordering::Relaxed);
                             tracing::error!("{err}");
                             let _ = events_tx.send(EngineEvent::PlaybackError(err.to_string()));
                         }
@@ -445,14 +555,49 @@ fn audio_worker(
                 }
                 AudioCommand::Play => {
                     if decoder.is_some() {
+                        let fade_enabled = shared.fade_on_pause.load(Ordering::Relaxed);
+                        let fade_ms = shared.fade_duration_ms.load(Ordering::Relaxed);
+                        let sr = shared.output_sample_rate.load(Ordering::Relaxed);
+                        {
+                            let mut fade = shared.fade.lock();
+                            fade.action = FadeAction::None;
+                            if fade_enabled {
+                                if !shared.output_active.load(Ordering::Relaxed) {
+                                    fade.envelope.snap(0.0);
+                                }
+                                fade.envelope.ramp_to(1.0, sr, fade_ms);
+                            } else {
+                                fade.envelope.snap(1.0);
+                            }
+                        }
                         shared.playing.store(true, Ordering::Relaxed);
+                        shared.output_active.store(true, Ordering::Relaxed);
                     }
                 }
                 AudioCommand::Pause => {
                     shared.playing.store(false, Ordering::Relaxed);
+                    let fade_enabled = shared.fade_on_pause.load(Ordering::Relaxed);
+                    let fade_ms = shared.fade_duration_ms.load(Ordering::Relaxed);
+                    let sr = shared.output_sample_rate.load(Ordering::Relaxed);
+                    if fade_enabled && shared.output_active.load(Ordering::Relaxed) {
+                        let mut fade = shared.fade.lock();
+                        fade.action = FadeAction::PauseWhenZero;
+                        fade.envelope.ramp_to(0.0, sr, fade_ms);
+                    } else {
+                        let mut fade = shared.fade.lock();
+                        fade.action = FadeAction::None;
+                        fade.envelope.snap(0.0);
+                        shared.output_active.store(false, Ordering::Relaxed);
+                    }
                 }
                 AudioCommand::Stop => {
                     shared.playing.store(false, Ordering::Relaxed);
+                    shared.output_active.store(false, Ordering::Relaxed);
+                    {
+                        let mut fade = shared.fade.lock();
+                        fade.action = FadeAction::None;
+                        fade.envelope.snap(0.0);
+                    }
                     decoder = None;
                     pending.clear();
                     pending_offset = 0;
@@ -460,6 +605,19 @@ fn audio_worker(
                 }
                 AudioCommand::Seek(secs) => {
                     if let Some(dec) = &mut decoder {
+                        let was_active = shared.output_active.load(Ordering::Relaxed);
+                        let out_sr = shared.output_sample_rate.load(Ordering::Relaxed);
+
+                        // Tiny 30 ms de-click fade-out before seeking.
+                        if was_active {
+                            {
+                                let mut fade = shared.fade.lock();
+                                fade.action = FadeAction::None;
+                                fade.envelope.ramp_to(0.0, out_sr, 30);
+                            }
+                            thread::sleep(Duration::from_millis(32));
+                        }
+
                         if let Err(err) = dec.seek(secs) {
                             tracing::warn!("Seek failed: {err}");
                         } else {
@@ -469,12 +627,25 @@ fn audio_worker(
                             if let Some(rs) = &mut resampler {
                                 rs.reset();
                             }
-                            let out_sr = shared.output_sample_rate.load(Ordering::Relaxed);
                             shared
                                 .position_frames
                                 .store((secs.max(0.0) * out_sr as f64) as u64, Ordering::Relaxed);
                         }
+
+                        if was_active && shared.playing.load(Ordering::Relaxed) {
+                            let mut fade = shared.fade.lock();
+                            fade.envelope.ramp_to(1.0, out_sr, 35);
+                        }
                     }
+                }
+                AudioCommand::SetFade {
+                    enabled,
+                    duration_ms,
+                } => {
+                    shared.fade_on_pause.store(enabled, Ordering::Relaxed);
+                    shared
+                        .fade_duration_ms
+                        .store(duration_ms.clamp(20, 1000), Ordering::Relaxed);
                 }
                 AudioCommand::SetEq(eq) => {
                     shared
@@ -509,13 +680,14 @@ fn audio_worker(
                 }
                 AudioCommand::Shutdown => {
                     shared.playing.store(false, Ordering::Relaxed);
+                    shared.output_active.store(false, Ordering::Relaxed);
                     return;
                 }
             }
         }
 
-        // Feed the lock-free ring buffer while playing.
-        if shared.playing.load(Ordering::Relaxed) {
+        // Feed the lock-free ring buffer while audio output is active (including pause fade-out tail).
+        if shared.output_active.load(Ordering::Relaxed) {
             if let (Some((_, prod, _, _)), Some(dec)) = (&mut stream_state, &mut decoder) {
                 if pending_offset < pending.len() {
                     let written = push_samples(prod, &pending[pending_offset..]);

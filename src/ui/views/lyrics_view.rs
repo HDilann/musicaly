@@ -58,7 +58,11 @@ pub fn view<'a, M: Clone + 'a>(
                 col = col.push(container(label).padding([4, 8]));
             }
         }
-        scrollable(col).height(Length::Fill).into()
+        scrollable(col)
+            .height(Length::Fill)
+            .direction(scrollable::Direction::Vertical(theme::glass_scrollbar()))
+            .style(theme::glass_scrollable_style)
+            .into()
     };
 
     let card = container(

@@ -22,6 +22,7 @@ pub struct SettingsProps<'a, M> {
     pub on_set_theme: Box<dyn Fn(ThemeMode) -> M + 'a>,
     pub on_set_reduce_motion: Box<dyn Fn(bool) -> M + 'a>,
     pub on_set_tray: Box<dyn Fn(bool) -> M + 'a>,
+    pub on_set_fade_on_pause: Box<dyn Fn(bool) -> M + 'a>,
     pub on_close: M,
 }
 
@@ -154,10 +155,12 @@ pub fn view<'a, M: Clone + 'a>(p: SettingsProps<'a, M>) -> Element<'a, M> {
             Space::with_width(Length::Fill),
             toggler(p.config.eq.enabled)
                 .label("Enabled")
-                .on_toggle(p.on_set_eq_enabled),
+                .on_toggle(p.on_set_eq_enabled)
+                .style(theme::glass_toggler_style),
             toggler(p.config.eq.replay_gain)
                 .label("ReplayGain")
-                .on_toggle(p.on_set_replay_gain),
+                .on_toggle(p.on_set_replay_gain)
+                .style(theme::glass_toggler_style),
         ]
         .spacing(12)
         .align_y(Alignment::Center),
@@ -171,11 +174,36 @@ pub fn view<'a, M: Clone + 'a>(p: SettingsProps<'a, M>) -> Element<'a, M> {
         ]
         .spacing(12)
         .align_y(Alignment::Center),
-        scrollable(eq_bands).direction(scrollable::Direction::Horizontal(
-            scrollable::Scrollbar::default()
-        )),
+        scrollable(eq_bands)
+            .direction(scrollable::Direction::Horizontal(theme::glass_scrollbar()))
+            .style(theme::glass_scrollable_style),
     ]
     .spacing(8);
+
+    // Playback transitions
+    let playback_col = column![
+        text("Playback Transitions")
+            .size(14)
+            .color(theme::TEXT_PRIMARY),
+        row![
+            column![
+                text("Fade when pausing")
+                    .size(13)
+                    .color(theme::TEXT_PRIMARY),
+                text("Turn the music down when you pause, and back up when you play again, over a fifth of a second. Off, it stops and starts right away.")
+                    .size(11.5)
+                    .color(theme::TEXT_MUTED),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            toggler(p.config.fade_on_pause)
+                .on_toggle(p.on_set_fade_on_pause)
+                .style(theme::glass_toggler_style),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(6);
 
     // Appearance & Behavior
     let appearance_col = column![
@@ -210,10 +238,12 @@ pub fn view<'a, M: Clone + 'a>(p: SettingsProps<'a, M>) -> Element<'a, M> {
             ),
             toggler(p.config.reduce_motion)
                 .label("Reduce Motion")
-                .on_toggle(p.on_set_reduce_motion),
+                .on_toggle(p.on_set_reduce_motion)
+                .style(theme::glass_toggler_style),
             toggler(p.config.minimize_to_tray)
                 .label("Minimize to Tray")
-                .on_toggle(p.on_set_tray),
+                .on_toggle(p.on_set_tray)
+                .style(theme::glass_toggler_style),
         ]
         .spacing(10)
         .align_y(Alignment::Center),
@@ -248,14 +278,22 @@ pub fn view<'a, M: Clone + 'a>(p: SettingsProps<'a, M>) -> Element<'a, M> {
                 column![
                     folders_col,
                     dev_col,
+                    playback_col,
                     eq_col,
                     appearance_col,
                     formats_info,
                 ]
                 .spacing(18)
-                .padding([4, 6])
+                .padding(iced::Padding {
+                    top: 4.0,
+                    right: 18.0,
+                    bottom: 24.0,
+                    left: 6.0,
+                })
             )
-            .height(Length::Fill),
+            .height(Length::Fill)
+            .direction(scrollable::Direction::Vertical(theme::glass_scrollbar()))
+            .style(theme::glass_scrollable_style),
         ]
         .spacing(14),
     )
