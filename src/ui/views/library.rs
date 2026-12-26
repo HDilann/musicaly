@@ -93,7 +93,10 @@ pub fn view<'a, M: Clone + 'a>(p: LibraryProps<'a, M>) -> Element<'a, M> {
             .on_press(p.on_back),
         scrollable(tab_row)
             .direction(scrollable::Direction::Horizontal(
-                scrollable::Scrollbar::hidden(),
+                scrollable::Scrollbar::new()
+                    .width(0.0)
+                    .margin(0.0)
+                    .scroller_width(0.0),
             ))
             .width(Length::FillPortion(5)),
         search_box,
