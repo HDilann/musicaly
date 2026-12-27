@@ -365,9 +365,9 @@ pub fn view<'a, M: Clone + 'a>(p: LyricsViewProps<'a, M>) -> Element<'a, M> {
             base_font,
             view_alpha: t,
             lyrics_blur: p.lyrics_blur,
-            on_seek: &*p.on_seek,
-            on_hover: &*p.on_hover,
-            on_scroll: &*p.on_scroll,
+            on_seek: p.on_seek,
+            on_hover: p.on_hover,
+            on_scroll: p.on_scroll,
         };
 
         Canvas::new(program)
@@ -520,9 +520,9 @@ struct LyricsCanvas<'a, M> {
     base_font: f32,
     view_alpha: f32,
     lyrics_blur: bool,
-    on_seek: &'a dyn Fn(f64) -> M,
-    on_hover: &'a dyn Fn(Option<usize>) -> M,
-    on_scroll: &'a dyn Fn(f32) -> M,
+    on_seek: Box<dyn Fn(f64) -> M + 'a>,
+    on_hover: Box<dyn Fn(Option<usize>) -> M + 'a>,
+    on_scroll: Box<dyn Fn(f32) -> M + 'a>,
 }
 
 impl<'a, M> LyricsCanvas<'a, M> {
@@ -645,7 +645,7 @@ impl<'a, M: Clone> canvas::Program<M> for LyricsCanvas<'a, M> {
                 let pill = Path::rounded_rectangle(
                     Point::new(pad_x - 10.0, y - 6.0),
                     Size::new((bounds.width - pad_x).max(40.0), h.max(36.0)),
-                    10.0.into(),
+                    iced::border::Radius::from(10.0),
                 );
                 frame.fill(&pill, Color::from_rgba(1.0, 1.0, 1.0, 0.07 * self.view_alpha));
             }
