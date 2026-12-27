@@ -13,7 +13,8 @@ const MIN_NORMAL_HEIGHT: f32 = 520.0;
 const RESIZE_BORDER_LOGICAL: f32 = 8.0;
 const HEADER_HEIGHT_LOGICAL: f32 = 44.0;
 const HEADER_LEFT_EXCLUDE_LOGICAL: f32 = 54.0;
-const HEADER_RIGHT_EXCLUDE_LOGICAL: f32 = 200.0;
+// Covers `•••` + divider + 3 circular traffic-light dots (Green, Yellow, Red) + right padding.
+const HEADER_RIGHT_EXCLUDE_LOGICAL: f32 = 148.0;
 
 pub fn set_mini_mode_flag(enabled: bool) {
     IS_MINI_MODE.store(enabled, Ordering::Relaxed);

@@ -14,6 +14,8 @@ pub struct MiniPlayerProps<'a, M> {
     pub artist: &'a str,
     pub playing: bool,
     pub pinned: bool,
+    pub focused: bool,
+    pub traffic_hover_t: f32,
     pub progress: f32,
     pub cover_handle: Option<image::Handle>,
     pub palette: AmbientPalette,
@@ -25,6 +27,8 @@ pub struct MiniPlayerProps<'a, M> {
     pub on_toggle_pin: M,
     pub on_expand: M,
     pub on_close: M,
+    pub on_traffic_hover: M,
+    pub on_traffic_unhover: M,
 }
 
 fn mini_tooltip<'a, M: 'a>(
@@ -126,6 +130,66 @@ pub fn view<'a, M: Clone + 'a>(p: MiniPlayerProps<'a, M>) -> Element<'a, M> {
     .spacing(2)
     .align_y(Alignment::Center);
 
+    let hover_t = p.traffic_hover_t.clamp(0.0, 1.0);
+    let glyph_color = Color::from_rgba(0.0, 0.0, 0.0, 0.65 * hover_t);
+    let dot_size = 12.0;
+
+    let green_content: Element<'a, M> = if hover_t > 0.02 {
+        container(icons::tl_zoom(8.0, glyph_color))
+            .width(dot_size)
+            .height(dot_size)
+            .center_x(dot_size)
+            .center_y(dot_size)
+            .into()
+    } else {
+        Space::with_width(dot_size).height(dot_size).into()
+    };
+
+    let red_content: Element<'a, M> = if hover_t > 0.02 {
+        container(icons::tl_close(8.0, glyph_color))
+            .width(dot_size)
+            .height(dot_size)
+            .center_x(dot_size)
+            .center_y(dot_size)
+            .into()
+    } else {
+        Space::with_width(dot_size).height(dot_size).into()
+    };
+
+    let dot_cluster = mouse_area(
+        row![
+            mini_tooltip(
+                button(green_content)
+                    .width(dot_size)
+                    .height(dot_size)
+                    .padding(0)
+                    .style(move |_t, s| {
+                        let pressed = matches!(s, button::Status::Pressed);
+                        theme::traffic_light_style(theme::TL_GREEN, p.focused, hover_t > 0.02, pressed)
+                    })
+                    .on_press(p.on_expand),
+                "Expand to full player"
+            ),
+            mini_tooltip(
+                button(red_content)
+                    .width(dot_size)
+                    .height(dot_size)
+                    .padding(0)
+                    .style(move |_t, s| {
+                        let pressed = matches!(s, button::Status::Pressed);
+                        theme::traffic_light_style(theme::TL_RED, p.focused, hover_t > 0.02, pressed)
+                    })
+                    .on_press(p.on_close),
+                "Close mini player"
+            ),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center),
+    )
+    .on_enter(p.on_traffic_hover)
+    .on_exit(p.on_traffic_unhover)
+    .interaction(mouse::Interaction::Pointer);
+
     let window_controls = column![
         row![
             mini_tooltip(
@@ -146,32 +210,17 @@ pub fn view<'a, M: Clone + 'a>(p: MiniPlayerProps<'a, M>) -> Element<'a, M> {
                 .on_press(p.on_toggle_pin),
                 "Toggle always on top"
             ),
-            mini_tooltip(
-                button(icons::expand_restore(12.0, theme::TEXT_SECONDARY))
-                    .padding(4)
-                    .style(|_t, s| theme::window_control_style(
-                        false,
-                        matches!(s, button::Status::Hovered | button::Status::Pressed)
-                    ))
-                    .on_press(p.on_expand),
-                "Expand to full player"
-            ),
-            mini_tooltip(
-                button(icons::win_close(12.0, theme::TEXT_SECONDARY))
-                    .padding(4)
-                    .style(|_t, s| theme::window_control_style(
-                        true,
-                        matches!(s, button::Status::Hovered | button::Status::Pressed)
-                    ))
-                    .on_press(p.on_close),
-                "Close mini player"
-            ),
+            container(Space::with_width(1.0).height(11.0)).style(|_| container::Style {
+                background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.12))),
+                ..container::Style::default()
+            }),
+            dot_cluster,
         ]
-        .spacing(2)
+        .spacing(6)
         .align_y(Alignment::Center),
         playback_controls,
     ]
-    .spacing(4)
+    .spacing(5)
     .align_x(Alignment::End);
 
     // Slim 2px progress bar along the bottom edge of the mini player card.

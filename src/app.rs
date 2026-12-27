@@ -56,6 +56,8 @@ pub enum Message {
     KeyPressed(Key, Modifiers),
     FileDropped(PathBuf),
     CursorMovedNormalized(f32, f32),
+    WindowFocusChanged(bool),
+    TrafficHover(bool),
 
     // Navigation & panels
     SwitchToLibrary,
@@ -145,6 +147,8 @@ pub struct MusicalyApp {
     queue_spring: Spring,
     popover_spring: Spring,
     view_switch_spring: Spring,
+    traffic_hover_spring: Spring,
+    window_focused: bool,
     last_frame_instant: Instant,
     last_mini_click: Option<Instant>,
 
@@ -258,6 +262,8 @@ impl MusicalyApp {
             queue_spring: Spring::new(0.0, 260.0, 26.0),
             popover_spring: Spring::new(0.0, 320.0, 28.0),
             view_switch_spring: Spring::new(1.0, 240.0, 24.0),
+            traffic_hover_spring: Spring::new(0.0, 340.0, 28.0),
+            window_focused: true,
             last_frame_instant: Instant::now(),
             last_mini_click: None,
 
@@ -328,6 +334,12 @@ impl MusicalyApp {
             iced::Event::Window(window::Event::FileDropped(path)) => {
                 Some(Message::FileDropped(path))
             }
+            iced::Event::Window(window::Event::Focused) => {
+                Some(Message::WindowFocusChanged(true))
+            }
+            iced::Event::Window(window::Event::Unfocused) => {
+                Some(Message::WindowFocusChanged(false))
+            }
             iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
                 Some(Message::CursorMovedNormalized(
                     (position.x / 1120.0).clamp(0.0, 1.0),
@@ -347,6 +359,7 @@ impl MusicalyApp {
             || !self.queue_spring.is_settled()
             || !self.popover_spring.is_settled()
             || !self.view_switch_spring.is_settled()
+            || !self.traffic_hover_spring.is_settled()
     }
 
     pub fn update(&mut self, msg: Message) -> Task<Message> {
@@ -363,12 +376,14 @@ impl MusicalyApp {
                     self.queue_spring.snap(self.queue_spring.target);
                     self.popover_spring.snap(self.popover_spring.target);
                     self.view_switch_spring.snap(self.view_switch_spring.target);
+                    self.traffic_hover_spring.snap(self.traffic_hover_spring.target);
                     self.palette_progress = 1.0;
                 } else {
                     self.cover_hover_spring.tick(dt);
                     self.queue_spring.tick(dt);
                     self.popover_spring.tick(dt);
                     self.view_switch_spring.tick(dt);
+                    self.traffic_hover_spring.tick(dt);
                     if self.palette_progress < 1.0 {
                         self.palette_progress = (self.palette_progress + dt * 1.4).min(1.0);
                     }
@@ -564,6 +579,19 @@ impl MusicalyApp {
             }
             Message::CursorMovedNormalized(x, y) => {
                 self.pointer_norm = [x, y];
+                Task::none()
+            }
+            Message::WindowFocusChanged(focused) => {
+                self.window_focused = focused;
+                Task::none()
+            }
+            Message::TrafficHover(hovered) => {
+                let target = if hovered { 1.0 } else { 0.0 };
+                if self.config.reduce_motion {
+                    self.traffic_hover_spring.snap(target);
+                } else {
+                    self.traffic_hover_spring.set_target(target);
+                }
                 Task::none()
             }
 
@@ -1052,6 +1080,8 @@ impl MusicalyApp {
                 artist: track.map(|t| t.display_artist()).unwrap_or("Idle"),
                 playing,
                 pinned: self.config.mini_always_on_top,
+                focused: self.window_focused,
+                traffic_hover_t: self.traffic_hover_spring.value,
                 progress,
                 cover_handle: self.current_cover.clone(),
                 palette,
@@ -1063,6 +1093,8 @@ impl MusicalyApp {
                 on_toggle_pin: Message::ToggleMiniPin,
                 on_expand: Message::ToggleMiniPlayer,
                 on_close: Message::ToggleMiniPlayer,
+                on_traffic_hover: Message::TrafficHover(true),
+                on_traffic_unhover: Message::TrafficHover(false),
             });
             return stack![bg_shader, container(mini).width(Length::Fill).height(Length::Fill)].into();
         }
@@ -1486,6 +1518,80 @@ impl MusicalyApp {
         // Empty header region uses native Win32 HTCAPTION hit-testing for full monitor-Hz dragging.
         let drag_region = Space::with_width(Length::Fill).height(34);
 
+        let hover_t = self.traffic_hover_spring.value.clamp(0.0, 1.0);
+        let group_hovered = hover_t > 0.02;
+        let focused = self.window_focused;
+        let glyph_color = Color::from_rgba(0.0, 0.0, 0.0, 0.65 * hover_t);
+        let dot_size = 12.0;
+
+        let green_glyph: Element<'_, Message> = if group_hovered {
+            container(icons::tl_zoom(8.0, glyph_color))
+                .width(dot_size)
+                .height(dot_size)
+                .center_x(dot_size)
+                .center_y(dot_size)
+                .into()
+        } else {
+            Space::with_width(dot_size).height(dot_size).into()
+        };
+        let yellow_glyph: Element<'_, Message> = if group_hovered {
+            container(icons::tl_minimize(8.0, glyph_color))
+                .width(dot_size)
+                .height(dot_size)
+                .center_x(dot_size)
+                .center_y(dot_size)
+                .into()
+        } else {
+            Space::with_width(dot_size).height(dot_size).into()
+        };
+        let red_glyph: Element<'_, Message> = if group_hovered {
+            container(icons::tl_close(8.0, glyph_color))
+                .width(dot_size)
+                .height(dot_size)
+                .center_x(dot_size)
+                .center_y(dot_size)
+                .into()
+        } else {
+            Space::with_width(dot_size).height(dot_size).into()
+        };
+
+        let traffic_lights = mouse_area(
+            row![
+                button(green_glyph)
+                    .width(dot_size)
+                    .height(dot_size)
+                    .padding(0)
+                    .style(move |_t, s| {
+                        let pressed = matches!(s, button::Status::Pressed);
+                        theme::traffic_light_style(theme::TL_GREEN, focused, group_hovered, pressed)
+                    })
+                    .on_press(Message::ToggleMaximize),
+                button(yellow_glyph)
+                    .width(dot_size)
+                    .height(dot_size)
+                    .padding(0)
+                    .style(move |_t, s| {
+                        let pressed = matches!(s, button::Status::Pressed);
+                        theme::traffic_light_style(theme::TL_YELLOW, focused, group_hovered, pressed)
+                    })
+                    .on_press(Message::MinimizeWindow),
+                button(red_glyph)
+                    .width(dot_size)
+                    .height(dot_size)
+                    .padding(0)
+                    .style(move |_t, s| {
+                        let pressed = matches!(s, button::Status::Pressed);
+                        theme::traffic_light_style(theme::TL_RED, focused, group_hovered, pressed)
+                    })
+                    .on_press(Message::CloseWindow),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .on_enter(Message::TrafficHover(true))
+        .on_exit(Message::TrafficHover(false))
+        .interaction(iced::mouse::Interaction::Pointer);
+
         let right_controls = row![
             button(icons::more_horiz(16.0, theme::TEXT_SECONDARY))
                 .padding([6, 9])
@@ -1494,41 +1600,24 @@ impl MusicalyApp {
                     matches!(s, button::Status::Hovered | button::Status::Pressed)
                 ))
                 .on_press(Message::ToggleTopMenu),
-            container(text("").size(1))
-                .width(1)
-                .height(14)
+            container(Space::with_width(1.0).height(13.0))
                 .style(|_| container::Style {
-                    background: Some(iced::Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.16))),
+                    background: Some(iced::Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.12))),
                     ..container::Style::default()
                 }),
-            button(icons::win_minimize(14.0, theme::TEXT_SECONDARY))
-                .padding([6, 10])
-                .style(|_t, s| theme::window_control_style(
-                    false,
-                    matches!(s, button::Status::Hovered | button::Status::Pressed)
-                ))
-                .on_press(Message::MinimizeWindow),
-            button(icons::win_maximize(13.0, theme::TEXT_SECONDARY))
-                .padding([6, 10])
-                .style(|_t, s| theme::window_control_style(
-                    false,
-                    matches!(s, button::Status::Hovered | button::Status::Pressed)
-                ))
-                .on_press(Message::ToggleMaximize),
-            button(icons::win_close(14.0, theme::TEXT_SECONDARY))
-                .padding([6, 11])
-                .style(|_t, s| theme::window_control_style(
-                    true,
-                    matches!(s, button::Status::Hovered | button::Status::Pressed)
-                ))
-                .on_press(Message::CloseWindow),
+            traffic_lights,
         ]
-        .spacing(2)
+        .spacing(10)
         .align_y(Alignment::Center);
 
         row![left_btn, drag_region, right_controls]
             .width(Length::Fill)
-            .padding([6, 10])
+            .padding(iced::Padding {
+                top: 8.0,
+                right: 16.0,
+                bottom: 4.0,
+                left: 10.0,
+            })
             .align_y(Alignment::Center)
             .into()
     }

@@ -206,6 +206,30 @@ pub fn expand_restore<'a, M: 'a>(size: f32, color: Color) -> Element<'a, M> {
     )
 }
 
+pub fn tl_close<'a, M: 'a>(size: f32, color: Color) -> Element<'a, M> {
+    icon_svg(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3.2 3.2L8.8 8.8M8.8 3.2L3.2 8.8"/></svg>"#,
+        size,
+        color,
+    )
+}
+
+pub fn tl_minimize<'a, M: 'a>(size: f32, color: Color) -> Element<'a, M> {
+    icon_svg(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.6 6h6.8"/></svg>"#,
+        size,
+        color,
+    )
+}
+
+pub fn tl_zoom<'a, M: 'a>(size: f32, color: Color) -> Element<'a, M> {
+    icon_svg(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="currentColor"><path d="M2.5 5.6V2.5h3.1L2.5 5.6zM9.5 6.4v3.1H6.4l3.1-3.1z"/></svg>"#,
+        size,
+        color,
+    )
+}
+
 pub fn pin<'a, M: 'a>(size: f32, color: Color, pinned: bool) -> Element<'a, M> {
     if pinned {
         icon_svg(

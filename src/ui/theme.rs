@@ -9,6 +9,36 @@ pub const TEXT_SECONDARY: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.65);
 pub const TEXT_MUTED: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.44);
 pub const HEART_RED: Color = Color::from_rgb(0.98, 0.24, 0.34);
 pub const CLOSE_RED_HOVER: Color = Color::from_rgba(0.90, 0.22, 0.28, 0.68);
+pub const TL_GREEN: Color = Color::from_rgb(0.157, 0.784, 0.251); // #28C840
+pub const TL_YELLOW: Color = Color::from_rgb(0.996, 0.737, 0.180); // #FEBC2E
+pub const TL_RED: Color = Color::from_rgb(1.0, 0.373, 0.341); // #FF5F57
+pub const TL_UNFOCUSED: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.22);
+
+pub fn traffic_light_style(
+    base: Color,
+    focused: bool,
+    group_hovered: bool,
+    pressed: bool,
+) -> iced::widget::button::Style {
+    let mut color = if focused || group_hovered {
+        base
+    } else {
+        TL_UNFOCUSED
+    };
+    if pressed {
+        color = Color::from_rgba(color.r * 0.80, color.g * 0.80, color.b * 0.80, color.a);
+    }
+    iced::widget::button::Style {
+        background: Some(Background::Color(color)),
+        text_color: Color::from_rgba(0.0, 0.0, 0.0, 0.65),
+        border: Border {
+            color: Color::from_rgba(0.0, 0.0, 0.0, if focused || group_hovered { 0.16 } else { 0.08 }),
+            width: 0.5,
+            radius: Radius::from(999.0),
+        },
+        shadow: Shadow::default(),
+    }
+}
 
 pub const COVER_RADIUS: f32 = 16.0;
 pub const DOCK_RADIUS: f32 = 34.0;
