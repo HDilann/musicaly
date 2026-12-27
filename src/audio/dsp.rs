@@ -258,6 +258,147 @@ impl GainEnvelope {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FadeState {
+    Playing,
+    Paused,
+    FadingIn,
+    FadingOutToPause,
+    FadingOutToSwitch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FadeTransition {
+    ReachedPause,
+    ReadyToSwitch,
+}
+
+/// Unified click-free fade state machine for pause, resume, seek, and manual track switching.
+#[derive(Debug, Clone, Copy)]
+pub struct FadeStateMachine {
+    state: FadeState,
+    envelope: GainEnvelope,
+}
+
+impl FadeStateMachine {
+    pub fn new(initially_playing: bool) -> Self {
+        let initial = if initially_playing { 1.0 } else { 0.0 };
+        Self {
+            state: if initially_playing {
+                FadeState::Playing
+            } else {
+                FadeState::Paused
+            },
+            envelope: GainEnvelope::new(initial),
+        }
+    }
+
+    pub fn state(&self) -> FadeState {
+        self.state
+    }
+
+    pub fn current_gain(&self) -> f32 {
+        self.envelope.current()
+    }
+
+    pub fn snap_stopped(&mut self) {
+        self.state = FadeState::Paused;
+        self.envelope.snap(0.0);
+    }
+
+    pub fn request_play(&mut self, sample_rate: u32, duration_ms: u32, fade_enabled: bool) {
+        if fade_enabled {
+            self.state = FadeState::FadingIn;
+            self.envelope.ramp_to(1.0, sample_rate, duration_ms);
+        } else {
+            self.state = FadeState::Playing;
+            self.envelope.snap(1.0);
+        }
+    }
+
+    pub fn request_pause(&mut self, sample_rate: u32, duration_ms: u32, fade_enabled: bool) {
+        if fade_enabled && self.envelope.current() > 0.0005 {
+            self.state = FadeState::FadingOutToPause;
+            self.envelope.ramp_to(0.0, sample_rate, duration_ms);
+        } else {
+            self.state = FadeState::Paused;
+            self.envelope.snap(0.0);
+        }
+    }
+
+    /// Request a manual track switch.
+    /// Returns `true` if the audio callback must fade out to `0.0` before swapping decoders.
+    /// Rapid re-calls while already in `FadingOutToSwitch` keep fading downward without
+    /// jumping gain back up.
+    pub fn request_switch(
+        &mut self,
+        sample_rate: u32,
+        duration_ms: u32,
+        fade_enabled: bool,
+    ) -> bool {
+        if !fade_enabled {
+            return false;
+        }
+        if self.state == FadeState::FadingOutToSwitch {
+            // Already ramping down to silence — keep the current smooth trajectory.
+            return true;
+        }
+        if self.envelope.current() <= 0.0005 || self.state == FadeState::Paused {
+            return false;
+        }
+        self.state = FadeState::FadingOutToSwitch;
+        self.envelope.ramp_to(0.0, sample_rate, duration_ms.max(220));
+        true
+    }
+
+    pub fn begin_switch_fade_in(
+        &mut self,
+        sample_rate: u32,
+        duration_ms: u32,
+        fade_enabled: bool,
+    ) {
+        if fade_enabled {
+            self.envelope.snap(0.0);
+            self.state = FadeState::FadingIn;
+            self.envelope.ramp_to(1.0, sample_rate, duration_ms.max(180));
+        } else {
+            self.envelope.snap(1.0);
+            self.state = FadeState::Playing;
+        }
+    }
+
+    pub fn ramp_seek_out(&mut self, sample_rate: u32, duration_ms: u32) {
+        self.envelope.ramp_to(0.0, sample_rate, duration_ms);
+    }
+
+    pub fn ramp_seek_in(&mut self, sample_rate: u32, duration_ms: u32) {
+        self.state = FadeState::FadingIn;
+        self.envelope.ramp_to(1.0, sample_rate, duration_ms);
+    }
+
+    #[inline]
+    pub fn next_sample_gain(&mut self) -> (f32, Option<FadeTransition>) {
+        let g = self.envelope.next_gain();
+        if !self.envelope.is_active() {
+            match self.state {
+                FadeState::FadingIn => {
+                    self.state = FadeState::Playing;
+                }
+                FadeState::FadingOutToPause => {
+                    self.state = FadeState::Paused;
+                    return (0.0, Some(FadeTransition::ReachedPause));
+                }
+                FadeState::FadingOutToSwitch => {
+                    self.state = FadeState::Paused;
+                    return (0.0, Some(FadeTransition::ReadyToSwitch));
+                }
+                FadeState::Playing | FadeState::Paused => {}
+            }
+        }
+        (g, None)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,6 +434,7 @@ mod tests {
         let mut last = env.current();
         for _ in 0..480 {
             let g = env.next_gain();
+            assert!(g.is_finite());
             assert!(g <= last + 1e-5);
             last = g;
         }
@@ -303,10 +445,59 @@ mod tests {
         let mut prev = env.current();
         for _ in 0..480 {
             let g = env.next_gain();
+            assert!(g.is_finite());
             assert!(g + 1e-5 >= prev);
             prev = g;
         }
         assert!((env.current() - 1.0).abs() < 1e-5);
         assert!(!env.is_active());
+    }
+
+    #[test]
+    fn rapid_retarget_keeps_gain_monotonic_and_switches_once() {
+        let mut fsm = FadeStateMachine::new(true);
+        assert!(fsm.request_switch(48000, 220, true));
+        assert_eq!(fsm.state(), FadeState::FadingOutToSwitch);
+
+        // Advance partway through Track A fade-out.
+        let mut last = fsm.current_gain();
+        for _ in 0..2400 {
+            let (g, tr) = fsm.next_sample_gain();
+            assert!(g.is_finite() && g <= last + 1e-5);
+            assert!(tr.is_none());
+            last = g;
+        }
+        assert!(last < 1.0 && last > 0.0);
+
+        // Rapidly click Track B mid-fade — gain must NOT jump back up.
+        assert!(fsm.request_switch(48000, 220, true));
+        assert_eq!(fsm.state(), FadeState::FadingOutToSwitch);
+
+        let mut switched = false;
+        for _ in 0..12000 {
+            let (g, tr) = fsm.next_sample_gain();
+            assert!(g.is_finite() && g <= last + 1e-5);
+            last = g;
+            if tr == Some(FadeTransition::ReadyToSwitch) {
+                switched = true;
+                break;
+            }
+        }
+        assert!(switched);
+        assert_eq!(last, 0.0);
+    }
+
+    #[test]
+    fn switch_from_paused_goes_straight_to_fade_in() {
+        let mut fsm = FadeStateMachine::new(false);
+        assert!(!fsm.request_switch(48000, 220, true));
+        fsm.begin_switch_fade_in(48000, 200, true);
+        assert_eq!(fsm.state(), FadeState::FadingIn);
+        assert_eq!(fsm.current_gain(), 0.0);
+        for _ in 0..10000 {
+            let _ = fsm.next_sample_gain();
+        }
+        assert_eq!(fsm.state(), FadeState::Playing);
+        assert!((fsm.current_gain() - 1.0).abs() < 1e-5);
     }
 }

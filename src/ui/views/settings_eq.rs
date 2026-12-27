@@ -23,6 +23,7 @@ pub struct SettingsProps<'a, M> {
     pub on_set_reduce_motion: Box<dyn Fn(bool) -> M + 'a>,
     pub on_set_tray: Box<dyn Fn(bool) -> M + 'a>,
     pub on_set_fade_on_pause: Box<dyn Fn(bool) -> M + 'a>,
+    pub on_set_fade_on_track_switch: Box<dyn Fn(bool) -> M + 'a>,
     pub on_close: M,
 }
 
@@ -202,8 +203,25 @@ pub fn view<'a, M: Clone + 'a>(p: SettingsProps<'a, M>) -> Element<'a, M> {
         ]
         .spacing(12)
         .align_y(Alignment::Center),
+        row![
+            column![
+                text("Fade when switching tracks")
+                    .size(13)
+                    .color(theme::TEXT_PRIMARY),
+                text("Smoothly fade out the current song and fade in the next one when you manually skip or pick a track.")
+                    .size(11.5)
+                    .color(theme::TEXT_MUTED),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            toggler(p.config.fade_on_track_switch)
+                .on_toggle(p.on_set_fade_on_track_switch)
+                .style(theme::glass_toggler_style),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
     ]
-    .spacing(6);
+    .spacing(10);
 
     // Appearance & Behavior
     let appearance_col = column![

@@ -11,7 +11,7 @@ use parking_lot::Mutex;
 
 use crate::audio::buffer::{create_audio_ringbuf, pop_samples_or_silence, push_samples};
 use crate::audio::decoder::AudioDecoder;
-use crate::audio::dsp::{DspChain, GainEnvelope};
+use crate::audio::dsp::{DspChain, FadeStateMachine, FadeTransition};
 use crate::audio::resampler::StereoResampler;
 use crate::config::{EqConfig, WasapiMode};
 use crate::error::{MusicalyError, Result};
@@ -45,7 +45,8 @@ enum AudioCommand {
     Seek(f64),
     SetEq(EqConfig),
     SetFade {
-        enabled: bool,
+        pause_enabled: bool,
+        switch_enabled: bool,
         duration_ms: u32,
     },
     SetDevice(Option<String>, WasapiMode),
@@ -53,30 +54,32 @@ enum AudioCommand {
     Shutdown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FadeAction {
-    None,
-    PauseWhenZero,
-}
-
-struct FadeController {
-    envelope: GainEnvelope,
-    action: FadeAction,
+struct PendingSwitch {
+    path: PathBuf,
+    decoder: AudioDecoder,
+    start_secs: f64,
+    autoplay: bool,
+    replay_gain_db: f32,
 }
 
 pub struct SharedAudioState {
     /// User-visible playback intent (true while playing, immediately false on pause).
     pub playing: AtomicBool,
-    /// True while audio callback should pull samples (stays true during pause fade-out).
+    /// True while audio callback should pull samples (stays true during fade-outs).
     output_active: AtomicBool,
+    /// Set by audio callback once `FadingOutToSwitch` hits gain `0.0`.
+    switch_ready: AtomicBool,
+    /// Set by worker after swapping decoders at gain `0.0` so callback drains stale old samples.
+    flush_ringbuf: AtomicBool,
     pub muted: AtomicBool,
     pub fade_on_pause: AtomicBool,
+    pub fade_on_track_switch: AtomicBool,
     pub fade_duration_ms: AtomicU32,
     volume_bits: AtomicU32,
     position_frames: AtomicU64,
     output_sample_rate: AtomicU32,
     pub dsp: Mutex<DspChain>,
-    fade: Mutex<FadeController>,
+    fade: Mutex<FadeStateMachine>,
 }
 
 impl SharedAudioState {
@@ -84,17 +87,17 @@ impl SharedAudioState {
         Self {
             playing: AtomicBool::new(false),
             output_active: AtomicBool::new(false),
+            switch_ready: AtomicBool::new(false),
+            flush_ringbuf: AtomicBool::new(false),
             muted: AtomicBool::new(false),
             fade_on_pause: AtomicBool::new(true),
+            fade_on_track_switch: AtomicBool::new(true),
             fade_duration_ms: AtomicU32::new(200),
             volume_bits: AtomicU32::new(0.8_f32.to_bits()),
             position_frames: AtomicU64::new(0),
             output_sample_rate: AtomicU32::new(sample_rate),
             dsp: Mutex::new(DspChain::new(sample_rate)),
-            fade: Mutex::new(FadeController {
-                envelope: GainEnvelope::new(0.0),
-                action: FadeAction::None,
-            }),
+            fade: Mutex::new(FadeStateMachine::new(false)),
         }
     }
 
@@ -128,6 +131,7 @@ impl AudioEngine {
         muted: bool,
         eq: EqConfig,
         fade_on_pause: bool,
+        fade_on_track_switch: bool,
         fade_duration_ms: u32,
         ffmpeg_path: Option<PathBuf>,
     ) -> Result<Self> {
@@ -135,6 +139,9 @@ impl AudioEngine {
         shared.set_volume(volume);
         shared.muted.store(muted, Ordering::Relaxed);
         shared.fade_on_pause.store(fade_on_pause, Ordering::Relaxed);
+        shared
+            .fade_on_track_switch
+            .store(fade_on_track_switch, Ordering::Relaxed);
         shared
             .fade_duration_ms
             .store(fade_duration_ms.clamp(20, 1000), Ordering::Relaxed);
@@ -193,14 +200,20 @@ impl AudioEngine {
         });
     }
 
-    pub fn set_fade(&self, enabled: bool, duration_ms: u32) {
+    pub fn set_fade(&self, pause_enabled: bool, switch_enabled: bool, duration_ms: u32) {
         let clamped = duration_ms.clamp(20, 1000);
-        self.shared.fade_on_pause.store(enabled, Ordering::Relaxed);
+        self.shared
+            .fade_on_pause
+            .store(pause_enabled, Ordering::Relaxed);
+        self.shared
+            .fade_on_track_switch
+            .store(switch_enabled, Ordering::Relaxed);
         self.shared
             .fade_duration_ms
             .store(clamped, Ordering::Relaxed);
         let _ = self.cmd_tx.send(AudioCommand::SetFade {
-            enabled,
+            pause_enabled,
+            switch_enabled,
             duration_ms: clamped,
         });
     }
@@ -371,6 +384,12 @@ fn fill_callback_buffer(
         return;
     }
 
+    // Drain any stale old-track samples ONLY after gain has reached 0.0 and worker swapped decoders.
+    if shared.flush_ringbuf.swap(false, Ordering::AcqRel) {
+        let mut drain_buf = [0.0_f32; 4096];
+        while pop_samples_or_silence(cons, &mut drain_buf) > 0 {}
+    }
+
     let ch = out_channels.max(1);
     let frames = out.len() / ch;
     let stereo_needed = frames * 2;
@@ -397,17 +416,27 @@ fn fill_callback_buffer(
         shared.volume()
     };
 
-    // Apply per-sample smooth S-curve gain envelope if lock available.
+    // Apply per-sample smooth S-curve gain state machine.
     if let Some(mut fade) = shared.fade.try_lock() {
+        let mut transition = None;
         for frame in stereo_buf.chunks_exact_mut(2) {
-            let env = fade.envelope.next_gain();
+            let (env, tr) = fade.next_sample_gain();
             let g = base_gain * env;
             frame[0] *= g;
             frame[1] *= g;
+            if tr.is_some() {
+                transition = tr;
+            }
         }
-        if fade.action == FadeAction::PauseWhenZero && fade.envelope.is_faded_out() {
-            fade.action = FadeAction::None;
-            shared.output_active.store(false, Ordering::Relaxed);
+        match transition {
+            Some(FadeTransition::ReachedPause) => {
+                shared.output_active.store(false, Ordering::Release);
+            }
+            Some(FadeTransition::ReadyToSwitch) => {
+                // Signal worker to swap to the pre-opened pending decoder at exact silence.
+                shared.switch_ready.store(true, Ordering::Release);
+            }
+            None => {}
         }
     } else {
         for s in stereo_buf.iter_mut() {
@@ -459,6 +488,7 @@ fn audio_worker(
     }
 
     let mut decoder: Option<AudioDecoder> = None;
+    let mut pending_switch: Option<PendingSwitch> = None;
     let mut resampler: Option<StereoResampler> = None;
     let mut raw_chunk = Vec::<f32>::with_capacity(8192);
     let mut resampled_chunk = Vec::<f32>::with_capacity(8192);
@@ -476,25 +506,9 @@ fn audio_worker(
                     replay_gain_db,
                     smooth_switch,
                 } => {
-                    let fade_enabled = shared.fade_on_pause.load(Ordering::Relaxed);
+                    let switch_fade_enabled = shared.fade_on_track_switch.load(Ordering::Relaxed);
                     let fade_ms = shared.fade_duration_ms.load(Ordering::Relaxed);
                     let out_sr = shared.output_sample_rate.load(Ordering::Relaxed);
-
-                    // Brief smooth fade-out when manually switching tracks mid-playback.
-                    if smooth_switch && fade_enabled && shared.output_active.load(Ordering::Relaxed) {
-                        {
-                            let mut fade = shared.fade.lock();
-                            fade.action = FadeAction::None;
-                            fade.envelope.ramp_to(0.0, out_sr, fade_ms.min(260));
-                        }
-                        thread::sleep(Duration::from_millis(fade_ms.min(260) as u64));
-                    }
-
-                    pending.clear();
-                    pending_offset = 0;
-                    eof_sent = false;
-                    shared.dsp.lock().set_replay_gain_db(replay_gain_db);
-                    shared.dsp.lock().reset();
 
                     if stream_state.is_none() {
                         stream_state = open_output_stream(
@@ -505,52 +519,77 @@ fn audio_worker(
                         .ok();
                     }
 
-                    match AudioDecoder::open(&path, ffmpeg_path.as_deref()) {
+                    // Pre-open the new decoder off the audio thread immediately so switching
+                    // at gain 0.0 is seamless even while the old track is fading out.
+                    let opened = match AudioDecoder::open(&path, ffmpeg_path.as_deref()) {
                         Ok(mut dec) => {
-                            let info = dec.info().clone();
                             if start_secs > 0.1 {
                                 let _ = dec.seek(start_secs);
                             }
-                            let cur_sr = shared.output_sample_rate.load(Ordering::Relaxed);
-                            shared
-                                .position_frames
-                                .store((start_secs.max(0.0) * cur_sr as f64) as u64, Ordering::Relaxed);
-
-                            resampler = Some(StereoResampler::new(info.sample_rate, cur_sr));
-                            decoder = Some(dec);
-
-                            {
-                                let mut fade = shared.fade.lock();
-                                fade.action = FadeAction::None;
-                                if autoplay {
-                                    if fade_enabled {
-                                        fade.envelope.snap(0.0);
-                                        fade.envelope.ramp_to(1.0, cur_sr, fade_ms);
-                                    } else {
-                                        fade.envelope.snap(1.0);
-                                    }
-                                } else {
-                                    fade.envelope.snap(0.0);
-                                }
-                            }
-                            shared.playing.store(autoplay, Ordering::Relaxed);
-                            shared.output_active.store(autoplay, Ordering::Relaxed);
-
-                            let _ = events_tx.send(EngineEvent::TrackLoaded {
-                                path,
-                                sample_rate: info.sample_rate,
-                                bit_depth: info.bit_depth,
-                                duration_secs: info.duration_secs,
-                                codec_label: info.codec_label,
-                            });
+                            dec
                         }
                         Err(err) => {
-                            decoder = None;
-                            shared.playing.store(false, Ordering::Relaxed);
-                            shared.output_active.store(false, Ordering::Relaxed);
                             tracing::error!("{err}");
                             let _ = events_tx.send(EngineEvent::PlaybackError(err.to_string()));
+                            continue;
                         }
+                    };
+
+                    // If audible and manual smooth switch is enabled, ask the callback to fade
+                    // out to 0.0 WITHOUT flushing the ring buffer or jumping gain back up.
+                    let wait_for_fade = if smooth_switch
+                        && switch_fade_enabled
+                        && shared.output_active.load(Ordering::Relaxed)
+                    {
+                        shared.fade.lock().request_switch(out_sr, fade_ms, true)
+                    } else {
+                        false
+                    };
+
+                    if wait_for_fade {
+                        // Replace any earlier pending target seamlessly (rapid-click safe).
+                        pending_switch = Some(PendingSwitch {
+                            path,
+                            decoder: opened,
+                            start_secs,
+                            autoplay,
+                            replay_gain_db,
+                        });
+                    } else {
+                        pending_switch = None;
+                        shared.switch_ready.store(false, Ordering::Release);
+                        let info = opened.info().clone();
+                        let cur_sr = shared.output_sample_rate.load(Ordering::Relaxed);
+                        pending.clear();
+                        pending_offset = 0;
+                        eof_sent = false;
+                        shared.dsp.lock().set_replay_gain_db(replay_gain_db);
+                        shared.dsp.lock().reset();
+                        shared
+                            .position_frames
+                            .store((start_secs.max(0.0) * cur_sr as f64) as u64, Ordering::Relaxed);
+                        resampler = Some(StereoResampler::new(info.sample_rate, cur_sr));
+                        decoder = Some(opened);
+                        shared.flush_ringbuf.store(true, Ordering::Release);
+
+                        if autoplay {
+                            shared
+                                .fade
+                                .lock()
+                                .begin_switch_fade_in(cur_sr, fade_ms, switch_fade_enabled);
+                        } else {
+                            shared.fade.lock().snap_stopped();
+                        }
+                        shared.playing.store(autoplay, Ordering::Relaxed);
+                        shared.output_active.store(autoplay, Ordering::Release);
+
+                        let _ = events_tx.send(EngineEvent::TrackLoaded {
+                            path,
+                            sample_rate: info.sample_rate,
+                            bit_depth: info.bit_depth,
+                            duration_secs: info.duration_secs,
+                            codec_label: info.codec_label,
+                        });
                     }
                 }
                 AudioCommand::Play => {
@@ -558,20 +597,9 @@ fn audio_worker(
                         let fade_enabled = shared.fade_on_pause.load(Ordering::Relaxed);
                         let fade_ms = shared.fade_duration_ms.load(Ordering::Relaxed);
                         let sr = shared.output_sample_rate.load(Ordering::Relaxed);
-                        {
-                            let mut fade = shared.fade.lock();
-                            fade.action = FadeAction::None;
-                            if fade_enabled {
-                                if !shared.output_active.load(Ordering::Relaxed) {
-                                    fade.envelope.snap(0.0);
-                                }
-                                fade.envelope.ramp_to(1.0, sr, fade_ms);
-                            } else {
-                                fade.envelope.snap(1.0);
-                            }
-                        }
+                        shared.fade.lock().request_play(sr, fade_ms, fade_enabled);
                         shared.playing.store(true, Ordering::Relaxed);
-                        shared.output_active.store(true, Ordering::Relaxed);
+                        shared.output_active.store(true, Ordering::Release);
                     }
                 }
                 AudioCommand::Pause => {
@@ -580,24 +608,18 @@ fn audio_worker(
                     let fade_ms = shared.fade_duration_ms.load(Ordering::Relaxed);
                     let sr = shared.output_sample_rate.load(Ordering::Relaxed);
                     if fade_enabled && shared.output_active.load(Ordering::Relaxed) {
-                        let mut fade = shared.fade.lock();
-                        fade.action = FadeAction::PauseWhenZero;
-                        fade.envelope.ramp_to(0.0, sr, fade_ms);
+                        shared.fade.lock().request_pause(sr, fade_ms, true);
                     } else {
-                        let mut fade = shared.fade.lock();
-                        fade.action = FadeAction::None;
-                        fade.envelope.snap(0.0);
-                        shared.output_active.store(false, Ordering::Relaxed);
+                        shared.fade.lock().snap_stopped();
+                        shared.output_active.store(false, Ordering::Release);
                     }
                 }
                 AudioCommand::Stop => {
+                    pending_switch = None;
+                    shared.switch_ready.store(false, Ordering::Release);
                     shared.playing.store(false, Ordering::Relaxed);
-                    shared.output_active.store(false, Ordering::Relaxed);
-                    {
-                        let mut fade = shared.fade.lock();
-                        fade.action = FadeAction::None;
-                        fade.envelope.snap(0.0);
-                    }
+                    shared.output_active.store(false, Ordering::Release);
+                    shared.fade.lock().snap_stopped();
                     decoder = None;
                     pending.clear();
                     pending_offset = 0;
@@ -610,11 +632,7 @@ fn audio_worker(
 
                         // Tiny 30 ms de-click fade-out before seeking.
                         if was_active {
-                            {
-                                let mut fade = shared.fade.lock();
-                                fade.action = FadeAction::None;
-                                fade.envelope.ramp_to(0.0, out_sr, 30);
-                            }
+                            shared.fade.lock().ramp_seek_out(out_sr, 30);
                             thread::sleep(Duration::from_millis(32));
                         }
 
@@ -627,22 +645,26 @@ fn audio_worker(
                             if let Some(rs) = &mut resampler {
                                 rs.reset();
                             }
+                            shared.flush_ringbuf.store(true, Ordering::Release);
                             shared
                                 .position_frames
                                 .store((secs.max(0.0) * out_sr as f64) as u64, Ordering::Relaxed);
                         }
 
                         if was_active && shared.playing.load(Ordering::Relaxed) {
-                            let mut fade = shared.fade.lock();
-                            fade.envelope.ramp_to(1.0, out_sr, 35);
+                            shared.fade.lock().ramp_seek_in(out_sr, 35);
                         }
                     }
                 }
                 AudioCommand::SetFade {
-                    enabled,
+                    pause_enabled,
+                    switch_enabled,
                     duration_ms,
                 } => {
-                    shared.fade_on_pause.store(enabled, Ordering::Relaxed);
+                    shared.fade_on_pause.store(pause_enabled, Ordering::Relaxed);
+                    shared
+                        .fade_on_track_switch
+                        .store(switch_enabled, Ordering::Relaxed);
                     shared
                         .fade_duration_ms
                         .store(duration_ms.clamp(20, 1000), Ordering::Relaxed);
@@ -686,7 +708,49 @@ fn audio_worker(
             }
         }
 
-        // Feed the lock-free ring buffer while audio output is active (including pause fade-out tail).
+        // Atomic swap to pre-opened pending decoder ONLY after callback confirms gain == 0.0.
+        if shared.switch_ready.swap(false, Ordering::AcqRel) {
+            if let Some(next) = pending_switch.take() {
+                let info = next.decoder.info().clone();
+                let cur_sr = shared.output_sample_rate.load(Ordering::Relaxed);
+                let switch_fade_enabled = shared.fade_on_track_switch.load(Ordering::Relaxed);
+                let fade_ms = shared.fade_duration_ms.load(Ordering::Relaxed);
+
+                pending.clear();
+                pending_offset = 0;
+                eof_sent = false;
+                shared.dsp.lock().set_replay_gain_db(next.replay_gain_db);
+                shared.dsp.lock().reset();
+                shared
+                    .position_frames
+                    .store((next.start_secs.max(0.0) * cur_sr as f64) as u64, Ordering::Relaxed);
+                resampler = Some(StereoResampler::new(info.sample_rate, cur_sr));
+                decoder = Some(next.decoder);
+                // Safe to drain stale old-track samples now because gain is confirmed 0.0.
+                shared.flush_ringbuf.store(true, Ordering::Release);
+
+                if next.autoplay {
+                    shared
+                        .fade
+                        .lock()
+                        .begin_switch_fade_in(cur_sr, fade_ms, switch_fade_enabled);
+                } else {
+                    shared.fade.lock().snap_stopped();
+                }
+                shared.playing.store(next.autoplay, Ordering::Relaxed);
+                shared.output_active.store(next.autoplay, Ordering::Release);
+
+                let _ = events_tx.send(EngineEvent::TrackLoaded {
+                    path: next.path,
+                    sample_rate: info.sample_rate,
+                    bit_depth: info.bit_depth,
+                    duration_secs: info.duration_secs,
+                    codec_label: info.codec_label,
+                });
+            }
+        }
+
+        // Feed the lock-free ring buffer while audio output is active (including fade-out tails).
         if shared.output_active.load(Ordering::Relaxed) {
             if let (Some((_, prod, _, _)), Some(dec)) = (&mut stream_state, &mut decoder) {
                 if pending_offset < pending.len() {

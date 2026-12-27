@@ -119,6 +119,7 @@ pub enum Message {
     SetReduceMotion(bool),
     SetMinimizeToTray(bool),
     SetFadeOnPause(bool),
+    SetFadeOnTrackSwitch(bool),
 }
 
 pub struct MusicalyApp {
@@ -216,6 +217,7 @@ impl MusicalyApp {
             config.muted,
             config.eq.clone(),
             config.fade_on_pause,
+            config.fade_on_track_switch,
             config.fade_duration_ms,
             config.ffmpeg_path.clone(),
         )
@@ -1042,7 +1044,23 @@ impl MusicalyApp {
             Message::SetFadeOnPause(on) => {
                 self.config.fade_on_pause = on;
                 if let Some(engine) = &self.engine {
-                    engine.set_fade(on, self.config.fade_duration_ms);
+                    engine.set_fade(
+                        on,
+                        self.config.fade_on_track_switch,
+                        self.config.fade_duration_ms,
+                    );
+                }
+                self.persist_session();
+                Task::none()
+            }
+            Message::SetFadeOnTrackSwitch(on) => {
+                self.config.fade_on_track_switch = on;
+                if let Some(engine) = &self.engine {
+                    engine.set_fade(
+                        self.config.fade_on_pause,
+                        on,
+                        self.config.fade_duration_ms,
+                    );
                 }
                 self.persist_session();
                 Task::none()
@@ -1123,6 +1141,7 @@ impl MusicalyApp {
                 on_set_reduce_motion: Box::new(Message::SetReduceMotion),
                 on_set_tray: Box::new(Message::SetMinimizeToTray),
                 on_set_fade_on_pause: Box::new(Message::SetFadeOnPause),
+                on_set_fade_on_track_switch: Box::new(Message::SetFadeOnTrackSwitch),
                 on_close: Message::ToggleSettings,
             })
         } else if self.lyrics_open {
@@ -1761,6 +1780,10 @@ impl MusicalyApp {
     }
 
     fn next_track(&mut self) {
+        self.next_track_with_fade(true);
+    }
+
+    fn next_track_with_fade(&mut self, smooth_switch: bool) {
         if self.queue.is_empty() {
             return;
         }
@@ -1772,7 +1795,7 @@ impl MusicalyApp {
             let cur = self.current_index.unwrap_or(0);
             (cur + 1) % self.queue.len()
         };
-        self.load_queue_index(next, 0.0, true);
+        self.load_queue_index_mode(next, 0.0, true, smooth_switch);
     }
 
     fn prev_track(&mut self) {
@@ -1792,21 +1815,22 @@ impl MusicalyApp {
         } else {
             cur - 1
         };
-        self.load_queue_index(prev, 0.0, true);
+        self.load_queue_index_mode(prev, 0.0, true, true);
     }
 
     fn advance_after_track_end(&mut self) {
+        // Preserve true gapless playback on natural track end.
         match self.config.repeat {
             RepeatMode::One => {
                 if let Some(idx) = self.current_index {
-                    self.load_queue_index(idx, 0.0, true);
+                    self.load_queue_index_mode(idx, 0.0, true, false);
                 }
             }
-            RepeatMode::All => self.next_track(),
+            RepeatMode::All => self.next_track_with_fade(false),
             RepeatMode::Off => {
                 if let Some(cur) = self.current_index {
                     if cur + 1 < self.queue.len() {
-                        self.load_queue_index(cur + 1, 0.0, true);
+                        self.load_queue_index_mode(cur + 1, 0.0, true, false);
                     }
                 }
             }
@@ -1814,6 +1838,16 @@ impl MusicalyApp {
     }
 
     fn load_queue_index(&mut self, idx: usize, start_secs: f64, autoplay: bool) {
+        self.load_queue_index_mode(idx, start_secs, autoplay, autoplay);
+    }
+
+    fn load_queue_index_mode(
+        &mut self,
+        idx: usize,
+        start_secs: f64,
+        autoplay: bool,
+        smooth_switch: bool,
+    ) {
         let Some(track) = self.queue.get(idx).cloned() else {
             return;
         };
@@ -1842,7 +1876,7 @@ impl MusicalyApp {
             } else {
                 0.0
             };
-            engine.load(track.path.clone(), start_secs, autoplay, rg, autoplay);
+            engine.load(track.path.clone(), start_secs, autoplay, rg, smooth_switch);
         }
 
         if let Some(smtc) = &mut self.smtc {
