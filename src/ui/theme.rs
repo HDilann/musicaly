@@ -54,19 +54,63 @@ pub fn glass_card_style(radius: f32, intensity: f32) -> container::Style {
     }
 }
 
-pub fn glass_panel_style(intensity: f32) -> container::Style {
-    let alpha = (0.58 + intensity * 0.24).clamp(0.50, 0.88);
+/// High-contrast frosted dark glass surface for floating menus, popovers,
+/// drawers, and modals so underlying text never bleeds through.
+pub fn glass_overlay_style(
+    intensity: f32,
+    palette: AmbientPalette,
+    progress: f32,
+    radius: f32,
+) -> container::Style {
+    let t = progress.clamp(0.0, 1.0);
+    let base_alpha = (0.88 + intensity * 0.06).clamp(0.86, 0.95);
     container::Style {
-        background: Some(Background::Color(Color::from_rgba(0.06, 0.07, 0.09, alpha))),
+        background: Some(Background::Color(Color::from_rgba(
+            0.07 + palette.deep[0] * 0.18,
+            0.075 + palette.deep[1] * 0.18,
+            0.088 + palette.deep[2] * 0.18,
+            base_alpha * t,
+        ))),
         border: Border {
-            color: Color::from_rgba(1.0, 1.0, 1.0, 0.12),
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.14 * t),
+            width: 1.0,
+            radius: Radius::from(radius),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.56 * t),
+            offset: Vector::new(0.0, 14.0),
+            blur_radius: 36.0,
+        },
+        text_color: Some(Color::from_rgba(1.0, 1.0, 1.0, 0.96 * t)),
+    }
+}
+
+/// Subtle backdrop dimming scrim behind slide-over drawers and modals.
+pub fn scrim_style(alpha: f32) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color::from_rgba(
+            0.0,
+            0.0,
+            0.0,
+            alpha.clamp(0.0, 0.60),
+        ))),
+        ..container::Style::default()
+    }
+}
+
+pub fn glass_panel_style(intensity: f32) -> container::Style {
+    let alpha = (0.88 + intensity * 0.06).clamp(0.86, 0.95);
+    container::Style {
+        background: Some(Background::Color(Color::from_rgba(0.07, 0.075, 0.088, alpha))),
+        border: Border {
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.14),
             width: 1.0,
             radius: Radius::from(18.0),
         },
         shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.50),
-            offset: Vector::new(-8.0, 8.0),
-            blur_radius: 32.0,
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.56),
+            offset: Vector::new(-8.0, 10.0),
+            blur_radius: 36.0,
         },
         text_color: Some(TEXT_PRIMARY),
     }

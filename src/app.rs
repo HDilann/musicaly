@@ -36,12 +36,20 @@ enum ActiveView {
     MiniPlayer,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActivePopover {
+    None,
+    HeaderMenu,
+    DockMenu,
+    Volume,
+    AudioDevices,
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     Tick(Instant),
     WindowIdFetched(Option<window::Id>),
     WindowHandleReady(Option<isize>),
-    StartDrag,
     MinimizeWindow,
     ToggleMaximize,
     CloseWindow,
@@ -60,6 +68,7 @@ pub enum Message {
     ToggleVolumePopup,
     ToggleTopMenu,
     ToggleDockMenu,
+    ClosePopovers,
     CloseOverlays,
     CoverHovered(bool),
     MiniAreaPressed,
@@ -128,14 +137,14 @@ pub struct MusicalyApp {
     lyrics_open: bool,
     queue_open: bool,
     settings_open: bool,
-    device_menu_open: bool,
-    volume_popup_open: bool,
-    top_menu_open: bool,
-    dock_menu_open: bool,
+    popover: ActivePopover,
+    rendered_popover: ActivePopover,
 
     // Smooth UI motion springs (driven via window::frames only while unsettled)
     cover_hover_spring: Spring,
     queue_spring: Spring,
+    popover_spring: Spring,
+    view_switch_spring: Spring,
     last_frame_instant: Instant,
     last_mini_click: Option<Instant>,
 
@@ -242,13 +251,13 @@ impl MusicalyApp {
             lyrics_open: false,
             queue_open: false,
             settings_open: false,
-            device_menu_open: false,
-            volume_popup_open: false,
-            top_menu_open: false,
-            dock_menu_open: false,
+            popover: ActivePopover::None,
+            rendered_popover: ActivePopover::None,
 
             cover_hover_spring: Spring::new(0.0, 280.0, 26.0),
-            queue_spring: Spring::new(0.0, 240.0, 26.0),
+            queue_spring: Spring::new(0.0, 260.0, 26.0),
+            popover_spring: Spring::new(0.0, 320.0, 28.0),
+            view_switch_spring: Spring::new(1.0, 240.0, 24.0),
             last_frame_instant: Instant::now(),
             last_mini_click: None,
 
@@ -302,13 +311,15 @@ impl MusicalyApp {
     pub fn subscription(&self) -> Subscription<Message> {
         let is_playing = self.engine.as_ref().map(|e| e.is_playing()).unwrap_or(false);
         let animating = self.has_active_animations();
+        let ambient_live =
+            is_playing && !self.config.reduce_motion && self.active_view != ActiveView::MiniPlayer;
 
-        // Only subscribe to vsync window frames while animations are actively moving;
-        // otherwise fall back to a light timer so idle CPU/GPU stays near zero.
-        let tick = if animating && !self.config.reduce_motion {
+        // Subscribe to monitor-Hz window::frames() while UI animations or live ambient
+        // shader motion are active; drop to a light timer when idle to save CPU/GPU.
+        let tick = if (animating && !self.config.reduce_motion) || ambient_live {
             window::frames().map(Message::Tick)
         } else {
-            let interval_ms = if is_playing { 100 } else { 350 };
+            let interval_ms = if is_playing { 250 } else { 500 };
             iced::time::every(Duration::from_millis(interval_ms)).map(Message::Tick)
         };
 
@@ -334,6 +345,8 @@ impl MusicalyApp {
             || self.toast.is_some()
             || !self.cover_hover_spring.is_settled()
             || !self.queue_spring.is_settled()
+            || !self.popover_spring.is_settled()
+            || !self.view_switch_spring.is_settled()
     }
 
     pub fn update(&mut self, msg: Message) -> Task<Message> {
@@ -348,13 +361,20 @@ impl MusicalyApp {
                 if self.config.reduce_motion {
                     self.cover_hover_spring.snap(self.cover_hover_spring.target);
                     self.queue_spring.snap(self.queue_spring.target);
+                    self.popover_spring.snap(self.popover_spring.target);
+                    self.view_switch_spring.snap(self.view_switch_spring.target);
                     self.palette_progress = 1.0;
                 } else {
                     self.cover_hover_spring.tick(dt);
                     self.queue_spring.tick(dt);
+                    self.popover_spring.tick(dt);
+                    self.view_switch_spring.tick(dt);
                     if self.palette_progress < 1.0 {
                         self.palette_progress = (self.palette_progress + dt * 1.4).min(1.0);
                     }
+                }
+                if self.popover == ActivePopover::None && self.popover_spring.value <= 0.005 {
+                    self.rendered_popover = ActivePopover::None;
                 }
                 if let Some((_, expires)) = &self.toast {
                     if now >= *expires {
@@ -503,13 +523,6 @@ impl MusicalyApp {
                 Task::none()
             }
             Message::WindowHandleReady(None) => Task::none(),
-            Message::StartDrag => {
-                if let Some(id) = self.window_id {
-                    window::drag(id)
-                } else {
-                    Task::none()
-                }
-            }
             Message::MinimizeWindow => {
                 if let Some(id) = self.window_id {
                     window::minimize(id, true)
@@ -557,31 +570,42 @@ impl MusicalyApp {
             Message::SwitchToLibrary => {
                 self.active_view = ActiveView::Library;
                 self.settings_open = false;
+                self.set_popover(ActivePopover::None);
+                self.trigger_view_switch();
                 Task::none()
             }
             Message::SwitchToNowPlaying => {
                 self.active_view = ActiveView::NowPlaying;
+                self.set_popover(ActivePopover::None);
+                self.trigger_view_switch();
                 if let Some(hwnd) = self.hwnd {
                     os_window::set_always_on_top(hwnd, false);
                 }
+                os_window::set_mini_mode_flag(false);
                 Task::none()
             }
             Message::ToggleMiniPlayer => {
-                self.top_menu_open = false;
-                self.dock_menu_open = false;
+                self.set_popover(ActivePopover::None);
+                self.queue_open = false;
+                self.queue_spring.snap(0.0);
                 if self.active_view == ActiveView::MiniPlayer {
                     self.active_view = ActiveView::NowPlaying;
+                    os_window::set_mini_mode_flag(false);
                     if let Some(hwnd) = self.hwnd {
                         os_window::set_always_on_top(hwnd, false);
                     }
                     if let Some(id) = self.window_id {
                         return window::resize(
                             id,
-                            iced::Size::new(self.config.window.width, self.config.window.height),
+                            iced::Size::new(
+                                self.config.window.width.max(720.0),
+                                self.config.window.height.max(520.0),
+                            ),
                         );
                     }
                 } else {
                     self.active_view = ActiveView::MiniPlayer;
+                    os_window::set_mini_mode_flag(true);
                     if let Some(hwnd) = self.hwnd {
                         os_window::set_always_on_top(hwnd, self.config.mini_always_on_top);
                     }
@@ -628,15 +652,14 @@ impl MusicalyApp {
             Message::ToggleLyrics => {
                 self.lyrics_open = !self.lyrics_open;
                 self.settings_open = false;
-                self.dock_menu_open = false;
-                self.top_menu_open = false;
+                self.set_popover(ActivePopover::None);
                 Task::none()
             }
             Message::ToggleQueue => {
                 self.queue_open = !self.queue_open;
                 self.settings_open = false;
-                self.dock_menu_open = false;
-                self.top_menu_open = false;
+                // Opening Up Next always dismisses any open dropdown menu to prevent overlap.
+                self.set_popover(ActivePopover::None);
                 let target = if self.queue_open { 1.0 } else { 0.0 };
                 if self.config.reduce_motion {
                     self.queue_spring.snap(target);
@@ -647,52 +670,64 @@ impl MusicalyApp {
             }
             Message::ToggleSettings => {
                 self.settings_open = !self.settings_open;
-                self.device_menu_open = false;
-                self.volume_popup_open = false;
-                self.top_menu_open = false;
-                self.dock_menu_open = false;
+                self.set_popover(ActivePopover::None);
+                self.queue_open = false;
+                self.queue_spring.set_target(0.0);
                 Task::none()
             }
             Message::ToggleDeviceMenu => {
-                self.device_menu_open = !self.device_menu_open;
-                if self.device_menu_open {
+                if self.popover == ActivePopover::AudioDevices {
+                    self.set_popover(ActivePopover::None);
+                } else {
                     self.devices = AudioEngine::list_output_devices();
-                    self.volume_popup_open = false;
-                    self.top_menu_open = false;
-                    self.dock_menu_open = false;
+                    self.queue_open = false;
+                    self.queue_spring.set_target(0.0);
+                    self.set_popover(ActivePopover::AudioDevices);
                 }
                 Task::none()
             }
             Message::ToggleVolumePopup => {
-                self.volume_popup_open = !self.volume_popup_open;
-                self.device_menu_open = false;
-                self.top_menu_open = false;
-                self.dock_menu_open = false;
+                if self.popover == ActivePopover::Volume {
+                    self.set_popover(ActivePopover::None);
+                } else {
+                    self.set_popover(ActivePopover::Volume);
+                }
                 Task::none()
             }
             Message::ToggleTopMenu => {
-                self.top_menu_open = !self.top_menu_open;
-                self.dock_menu_open = false;
-                self.volume_popup_open = false;
-                self.device_menu_open = false;
+                if self.popover == ActivePopover::HeaderMenu {
+                    self.set_popover(ActivePopover::None);
+                } else {
+                    self.queue_open = false;
+                    self.queue_spring.set_target(0.0);
+                    self.set_popover(ActivePopover::HeaderMenu);
+                }
                 Task::none()
             }
             Message::ToggleDockMenu => {
-                self.dock_menu_open = !self.dock_menu_open;
-                self.top_menu_open = false;
-                self.volume_popup_open = false;
-                self.device_menu_open = false;
+                if self.popover == ActivePopover::DockMenu {
+                    self.set_popover(ActivePopover::None);
+                } else {
+                    self.queue_open = false;
+                    self.queue_spring.set_target(0.0);
+                    self.set_popover(ActivePopover::DockMenu);
+                }
+                Task::none()
+            }
+            Message::ClosePopovers => {
+                self.set_popover(ActivePopover::None);
                 Task::none()
             }
             Message::CloseOverlays => {
                 self.lyrics_open = false;
                 self.queue_open = false;
-                self.queue_spring.set_target(0.0);
+                if self.config.reduce_motion {
+                    self.queue_spring.snap(0.0);
+                } else {
+                    self.queue_spring.set_target(0.0);
+                }
                 self.settings_open = false;
-                self.device_menu_open = false;
-                self.volume_popup_open = false;
-                self.top_menu_open = false;
-                self.dock_menu_open = false;
+                self.set_popover(ActivePopover::None);
                 Task::none()
             }
 
@@ -911,7 +946,7 @@ impl MusicalyApp {
                 if let Some(engine) = &self.engine {
                     engine.set_device(Some(name), self.config.wasapi_mode);
                 }
-                self.device_menu_open = false;
+                self.set_popover(ActivePopover::None);
                 self.persist_session();
                 Task::none()
             }
@@ -1113,7 +1148,7 @@ impl MusicalyApp {
             muted: self.config.muted,
             lyrics_open: self.lyrics_open,
             queue_open: self.queue_open,
-            device_menu_open: self.device_menu_open,
+            device_menu_open: self.popover == ActivePopover::AudioDevices,
             cover_handle: self.current_cover.clone(),
             palette,
             glass_intensity: self.config.glass_intensity,
@@ -1140,18 +1175,51 @@ impl MusicalyApp {
 
         let bar = seekbar::edge_seekbar(self.position_secs, self.duration_secs, Message::SeekTo);
 
-        let fg = column![top_bar, main_body, dock, bar]
+        let view_t = self.view_switch_spring.value.clamp(0.0, 1.0);
+        let view_slide_top = (1.0 - view_t) * 16.0;
+        let animated_body = container(main_body)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(iced::Padding {
+                top: view_slide_top,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            });
+
+        let fg = column![top_bar, animated_body, dock, bar]
             .width(Length::Fill)
             .height(Length::Fill);
 
         let mut layers = stack![bg_shader, fg];
 
         let queue_t = self.queue_spring.value.clamp(0.0, 1.0);
-        if self.queue_open || queue_t > 0.01 {
+        if self.queue_open || queue_t > 0.005 {
+            // Subtle dimming scrim behind the slide-over queue drawer + outside-click dismiss.
+            let scrim = mouse_area(
+                container(Space::with_width(Length::Fill).height(Length::Fill))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(move |_| theme::scrim_style(0.40 * queue_t)),
+            )
+            .on_press(Message::ToggleQueue);
+            if self.queue_open {
+                layers = layers.push(scrim);
+            } else {
+                layers = layers.push(
+                    container(Space::with_width(Length::Fill).height(Length::Fill))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(move |_| theme::scrim_style(0.40 * queue_t)),
+                );
+            }
+
             let drawer = queue_drawer::view(queue_drawer::QueueDrawerProps {
                 items: &self.queue,
                 current_index: self.current_index,
-                glass_intensity: self.config.glass_intensity * queue_t,
+                palette,
+                glass_intensity: self.config.glass_intensity,
+                progress: queue_t,
                 on_play_index: Box::new(Message::PlayQueueIndex),
                 on_move_up: Box::new(Message::MoveQueueUp),
                 on_move_down: Box::new(Message::MoveQueueDown),
@@ -1159,7 +1227,7 @@ impl MusicalyApp {
                 on_save_playlist: Message::SaveQueueAsPlaylist,
                 on_close: Message::ToggleQueue,
             });
-            let slide_offset = (1.0 - queue_t) * 28.0;
+            let slide_offset = (1.0 - queue_t) * 64.0;
             layers = layers.push(
                 container(drawer)
                     .width(Length::Fill)
@@ -1174,191 +1242,211 @@ impl MusicalyApp {
             );
         }
 
-        if self.top_menu_open {
-            let menu = container(
-                column![
-                    button(text("Settings & Equalizer").size(12.5))
-                        .width(Length::Fill)
-                        .padding([7, 12])
-                        .style(|_t, s| theme::pill_button_style(
-                            false,
-                            matches!(s, button::Status::Hovered | button::Status::Pressed)
-                        ))
-                        .on_press(Message::ToggleSettings),
-                    button(text("Compact Mini Player").size(12.5))
-                        .width(Length::Fill)
-                        .padding([7, 12])
-                        .style(|_t, s| theme::pill_button_style(
-                            false,
-                            matches!(s, button::Status::Hovered | button::Status::Pressed)
-                        ))
-                        .on_press(Message::ToggleMiniPlayer),
-                    button(text("Add Music Folder…").size(12.5))
-                        .width(Length::Fill)
-                        .padding([7, 12])
-                        .style(|_t, s| theme::pill_button_style(
-                            false,
-                            matches!(s, button::Status::Hovered | button::Status::Pressed)
-                        ))
-                        .on_press(Message::AddMusicFolder),
-                ]
-                .spacing(2),
-            )
-            .width(210)
-            .padding(6)
-            .style(move |_| theme::glass_panel_style(self.config.glass_intensity));
-
-            layers = layers.push(
-                container(menu)
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .align_x(iced::alignment::Horizontal::Right)
-                    .align_y(iced::alignment::Vertical::Top)
-                    .padding(iced::Padding {
-                        top: 42.0,
-                        right: 112.0,
-                        bottom: 0.0,
-                        left: 0.0,
-                    }),
-            );
-        }
-
-        if self.dock_menu_open {
-            let menu = container(
-                column![
-                    button(text("Reveal in Windows Explorer").size(12.5))
-                        .width(Length::Fill)
-                        .padding([7, 12])
-                        .style(|_t, s| theme::pill_button_style(
-                            false,
-                            matches!(s, button::Status::Hovered | button::Status::Pressed)
-                        ))
-                        .on_press(Message::RevealCurrentInExplorer),
-                    button(text("Settings & Equalizer").size(12.5))
-                        .width(Length::Fill)
-                        .padding([7, 12])
-                        .style(|_t, s| theme::pill_button_style(
-                            false,
-                            matches!(s, button::Status::Hovered | button::Status::Pressed)
-                        ))
-                        .on_press(Message::ToggleSettings),
-                    button(text("Toggle Lyrics").size(12.5))
-                        .width(Length::Fill)
-                        .padding([7, 12])
-                        .style(|_t, s| theme::pill_button_style(
-                            false,
-                            matches!(s, button::Status::Hovered | button::Status::Pressed)
-                        ))
-                        .on_press(Message::ToggleLyrics),
-                    button(text("Close Overlays").size(12.5))
-                        .width(Length::Fill)
-                        .padding([7, 12])
-                        .style(|_t, s| theme::pill_button_style(
-                            false,
-                            matches!(s, button::Status::Hovered | button::Status::Pressed)
-                        ))
-                        .on_press(Message::CloseOverlays),
-                ]
-                .spacing(2),
-            )
-            .width(220)
-            .padding(6)
-            .style(move |_| theme::glass_panel_style(self.config.glass_intensity));
-
-            layers = layers.push(
-                container(menu)
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .align_x(iced::alignment::Horizontal::Center)
-                    .align_y(iced::alignment::Vertical::Bottom)
-                    .padding(iced::Padding {
-                        top: 0.0,
-                        right: 0.0,
-                        bottom: 96.0,
-                        left: 110.0,
-                    }),
-            );
-        }
-
-        if self.volume_popup_open {
-            let pop = container(
-                row![
-                    button(icons::volume(15.0, Color::WHITE, self.config.muted))
-                        .padding(6)
-                        .style(|_t, s| theme::pill_button_style(
-                            false,
-                            matches!(s, button::Status::Hovered | button::Status::Pressed)
-                        ))
-                        .on_press(Message::ToggleMute),
-                    slider(0.0..=1.0, self.config.volume, Message::SetVolume)
-                        .step(0.02_f32)
-                        .width(120),
-                    text(format!("{:.0}%", self.config.volume * 100.0))
-                        .size(11.5)
-                        .color(theme::TEXT_SECONDARY),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            )
-            .padding([8, 12])
-            .style(move |_| theme::glass_panel_style(self.config.glass_intensity));
-
-            layers = layers.push(
-                container(pop)
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .align_x(iced::alignment::Horizontal::Right)
-                    .align_y(iced::alignment::Vertical::Bottom)
-                    .padding(iced::Padding {
-                        top: 0.0,
-                        right: 120.0,
-                        bottom: 96.0,
-                        left: 0.0,
-                    }),
-            );
-        }
-
-        if self.device_menu_open {
-            let mut dev_col = column![
-                text("Output Device")
-                    .size(12.5)
-                    .color(theme::TEXT_SECONDARY),
-            ]
-            .spacing(4);
-            for dev in &self.devices {
-                let active = dev == &self.active_device;
-                let name = dev.clone();
-                dev_col = dev_col.push(
-                    button(text(dev.as_str()).size(12))
-                        .width(Length::Fill)
-                        .padding([6, 10])
-                        .style(move |_t, s| {
-                            theme::pill_button_style(
-                                active,
-                                matches!(s, button::Status::Hovered | button::Status::Pressed),
-                            )
-                        })
-                        .on_press(Message::SelectAudioDevice(name)),
+        let pop_t = self.popover_spring.value.clamp(0.0, 1.0);
+        if self.rendered_popover != ActivePopover::None && pop_t > 0.005 {
+            // Outside-click dismiss layer while a popover is actively open.
+            if self.popover != ActivePopover::None {
+                layers = layers.push(
+                    mouse_area(
+                        container(Space::with_width(Length::Fill).height(Length::Fill))
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .style(move |_| theme::scrim_style(0.18 * pop_t)),
+                    )
+                    .on_press(Message::ClosePopovers),
                 );
             }
-            let pop = container(dev_col)
-                .width(280)
-                .padding(12)
-                .style(move |_| theme::glass_panel_style(self.config.glass_intensity));
 
-            layers = layers.push(
-                container(pop)
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .align_x(iced::alignment::Horizontal::Right)
-                    .align_y(iced::alignment::Vertical::Bottom)
-                    .padding(iced::Padding {
-                        top: 0.0,
-                        right: 48.0,
-                        bottom: 96.0,
-                        left: 0.0,
-                    }),
-            );
+            let slide_y = (1.0 - pop_t) * 10.0;
+            match self.rendered_popover {
+                ActivePopover::HeaderMenu => {
+                    let menu = container(
+                        column![
+                            button(text("Settings & Equalizer").size(12.5))
+                                .width(Length::Fill)
+                                .padding([7, 12])
+                                .style(|_t, s| theme::pill_button_style(
+                                    false,
+                                    matches!(s, button::Status::Hovered | button::Status::Pressed)
+                                ))
+                                .on_press(Message::ToggleSettings),
+                            button(text("Compact Mini Player").size(12.5))
+                                .width(Length::Fill)
+                                .padding([7, 12])
+                                .style(|_t, s| theme::pill_button_style(
+                                    false,
+                                    matches!(s, button::Status::Hovered | button::Status::Pressed)
+                                ))
+                                .on_press(Message::ToggleMiniPlayer),
+                            button(text("Add Music Folder…").size(12.5))
+                                .width(Length::Fill)
+                                .padding([7, 12])
+                                .style(|_t, s| theme::pill_button_style(
+                                    false,
+                                    matches!(s, button::Status::Hovered | button::Status::Pressed)
+                                ))
+                                .on_press(Message::AddMusicFolder),
+                        ]
+                        .spacing(2),
+                    )
+                    .width(214)
+                    .padding(6)
+                    .style(move |_| {
+                        theme::glass_overlay_style(self.config.glass_intensity, palette, pop_t, 14.0)
+                    });
+
+                    layers = layers.push(
+                        container(menu)
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .align_x(iced::alignment::Horizontal::Right)
+                            .align_y(iced::alignment::Vertical::Top)
+                            .padding(iced::Padding {
+                                top: (42.0 - slide_y).max(32.0),
+                                right: 112.0,
+                                bottom: 0.0,
+                                left: 0.0,
+                            }),
+                    );
+                }
+                ActivePopover::DockMenu => {
+                    let menu = container(
+                        column![
+                            button(text("Reveal in Windows Explorer").size(12.5))
+                                .width(Length::Fill)
+                                .padding([7, 12])
+                                .style(|_t, s| theme::pill_button_style(
+                                    false,
+                                    matches!(s, button::Status::Hovered | button::Status::Pressed)
+                                ))
+                                .on_press(Message::RevealCurrentInExplorer),
+                            button(text("Settings & Equalizer").size(12.5))
+                                .width(Length::Fill)
+                                .padding([7, 12])
+                                .style(|_t, s| theme::pill_button_style(
+                                    false,
+                                    matches!(s, button::Status::Hovered | button::Status::Pressed)
+                                ))
+                                .on_press(Message::ToggleSettings),
+                            button(text("Toggle Lyrics").size(12.5))
+                                .width(Length::Fill)
+                                .padding([7, 12])
+                                .style(|_t, s| theme::pill_button_style(
+                                    false,
+                                    matches!(s, button::Status::Hovered | button::Status::Pressed)
+                                ))
+                                .on_press(Message::ToggleLyrics),
+                            button(text("Close Overlays").size(12.5))
+                                .width(Length::Fill)
+                                .padding([7, 12])
+                                .style(|_t, s| theme::pill_button_style(
+                                    false,
+                                    matches!(s, button::Status::Hovered | button::Status::Pressed)
+                                ))
+                                .on_press(Message::CloseOverlays),
+                        ]
+                        .spacing(2),
+                    )
+                    .width(224)
+                    .padding(6)
+                    .style(move |_| {
+                        theme::glass_overlay_style(self.config.glass_intensity, palette, pop_t, 14.0)
+                    });
+
+                    layers = layers.push(
+                        container(menu)
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .align_x(iced::alignment::Horizontal::Center)
+                            .align_y(iced::alignment::Vertical::Bottom)
+                            .padding(iced::Padding {
+                                top: 0.0,
+                                right: 0.0,
+                                bottom: (96.0 - slide_y).max(86.0),
+                                left: 110.0,
+                            }),
+                    );
+                }
+                ActivePopover::Volume => {
+                    let pop = container(
+                        row![
+                            button(icons::volume(15.0, Color::WHITE, self.config.muted))
+                                .padding(6)
+                                .style(|_t, s| theme::pill_button_style(
+                                    false,
+                                    matches!(s, button::Status::Hovered | button::Status::Pressed)
+                                ))
+                                .on_press(Message::ToggleMute),
+                            slider(0.0..=1.0, self.config.volume, Message::SetVolume)
+                                .step(0.02_f32)
+                                .width(120),
+                            text(format!("{:.0}%", self.config.volume * 100.0))
+                                .size(11.5)
+                                .color(theme::TEXT_SECONDARY),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([8, 12])
+                    .style(move |_| {
+                        theme::glass_overlay_style(self.config.glass_intensity, palette, pop_t, 14.0)
+                    });
+
+                    layers = layers.push(
+                        container(pop)
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .align_x(iced::alignment::Horizontal::Right)
+                            .align_y(iced::alignment::Vertical::Bottom)
+                            .padding(iced::Padding {
+                                top: 0.0,
+                                right: 120.0,
+                                bottom: (96.0 - slide_y).max(86.0),
+                                left: 0.0,
+                            }),
+                    );
+                }
+                ActivePopover::AudioDevices => {
+                    let mut dev_col = column![text("Output Device")
+                        .size(12.5)
+                        .color(theme::TEXT_SECONDARY)]
+                    .spacing(4);
+                    for dev in &self.devices {
+                        let active = dev == &self.active_device;
+                        let name = dev.clone();
+                        dev_col = dev_col.push(
+                            button(text(dev.as_str()).size(12))
+                                .width(Length::Fill)
+                                .padding([6, 10])
+                                .style(move |_t, s| {
+                                    theme::pill_button_style(
+                                        active,
+                                        matches!(s, button::Status::Hovered | button::Status::Pressed),
+                                    )
+                                })
+                                .on_press(Message::SelectAudioDevice(name)),
+                        );
+                    }
+                    let pop = container(dev_col).width(284).padding(12).style(move |_| {
+                        theme::glass_overlay_style(self.config.glass_intensity, palette, pop_t, 16.0)
+                    });
+
+                    layers = layers.push(
+                        container(pop)
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .align_x(iced::alignment::Horizontal::Right)
+                            .align_y(iced::alignment::Vertical::Bottom)
+                            .padding(iced::Padding {
+                                top: 0.0,
+                                right: 48.0,
+                                bottom: (96.0 - slide_y).max(86.0),
+                                left: 0.0,
+                            }),
+                    );
+                }
+                ActivePopover::None => {}
+            }
         }
 
         if let Some((ref msg, _)) = self.toast {
@@ -1395,8 +1483,8 @@ impl MusicalyApp {
                 Message::SwitchToLibrary
             });
 
-        let drag_region = mouse_area(Space::with_width(Length::Fill).height(34))
-            .on_press(Message::StartDrag);
+        // Empty header region uses native Win32 HTCAPTION hit-testing for full monitor-Hz dragging.
+        let drag_region = Space::with_width(Length::Fill).height(34);
 
         let right_controls = row![
             button(icons::more_horiz(16.0, theme::TEXT_SECONDARY))
@@ -1510,6 +1598,35 @@ impl MusicalyApp {
             _ => {}
         }
         Task::none()
+    }
+
+    fn set_popover(&mut self, next: ActivePopover) {
+        self.popover = next;
+        if next == ActivePopover::None {
+            if self.config.reduce_motion {
+                self.popover_spring.snap(0.0);
+                self.rendered_popover = ActivePopover::None;
+            } else {
+                self.popover_spring.set_target(0.0);
+            }
+        } else {
+            self.rendered_popover = next;
+            if self.config.reduce_motion {
+                self.popover_spring.snap(1.0);
+            } else {
+                self.popover_spring.snap(0.0);
+                self.popover_spring.set_target(1.0);
+            }
+        }
+    }
+
+    fn trigger_view_switch(&mut self) {
+        if self.config.reduce_motion {
+            self.view_switch_spring.snap(1.0);
+        } else {
+            self.view_switch_spring.snap(0.0);
+            self.view_switch_spring.set_target(1.0);
+        }
     }
 
     fn current_track(&self) -> Option<&TrackRecord> {

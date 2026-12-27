@@ -1,14 +1,17 @@
-use iced::widget::{button, column, row, scrollable, text, Space};
+use iced::widget::{button, column, container, row, scrollable, text, Space};
 use iced::{Alignment, Element, Length};
 
+use crate::library::artwork::AmbientPalette;
 use crate::library::db::TrackRecord;
 use crate::ui::theme;
-use crate::ui::widgets::glass_surface;
+use crate::ui::widgets::marquee;
 
 pub struct QueueDrawerProps<'a, M> {
     pub items: &'a [TrackRecord],
     pub current_index: Option<usize>,
+    pub palette: AmbientPalette,
     pub glass_intensity: f32,
+    pub progress: f32,
     pub on_play_index: Box<dyn Fn(usize) -> M + 'a>,
     pub on_move_up: Box<dyn Fn(usize) -> M + 'a>,
     pub on_move_down: Box<dyn Fn(usize) -> M + 'a>,
@@ -38,7 +41,10 @@ pub fn view<'a, M: Clone + 'a>(p: QueueDrawerProps<'a, M>) -> Element<'a, M> {
             .padding([4, 9])
             .style(|_t, status| {
                 let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                theme::pill_button_style(false, hovered)
+                theme::window_control_style(
+                    false,
+                    hovered,
+                )
             })
             .on_press(p.on_close),
     ]
@@ -48,68 +54,94 @@ pub fn view<'a, M: Clone + 'a>(p: QueueDrawerProps<'a, M>) -> Element<'a, M> {
     let mut list = column![].spacing(4);
     for (idx, track) in p.items.iter().enumerate() {
         let active = p.current_index == Some(idx);
+        let row_actions = row![
+            button(text("↑").size(11))
+                .width(24)
+                .height(24)
+                .padding(2)
+                .style(|_t, status| {
+                    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                    theme::pill_button_style(false, hovered)
+                })
+                .on_press((p.on_move_up)(idx)),
+            button(text("↓").size(11))
+                .width(24)
+                .height(24)
+                .padding(2)
+                .style(|_t, status| {
+                    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                    theme::pill_button_style(false, hovered)
+                })
+                .on_press((p.on_move_down)(idx)),
+            button(text("×").size(12))
+                .width(24)
+                .height(24)
+                .padding(2)
+                .style(|_t, status| {
+                    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                    theme::window_control_style(true, hovered)
+                })
+                .on_press((p.on_remove)(idx)),
+        ]
+        .spacing(2)
+        .align_y(Alignment::Center);
+
         list = list.push(
             row![
                 button(
                     column![
-                        text(track.display_title().to_string())
-                            .size(13)
-                            .color(theme::TEXT_PRIMARY),
-                        text(track.display_artist().to_string())
-                            .size(11)
-                            .color(theme::TEXT_SECONDARY),
+                        marquee::marquee_line(
+                            track.display_title(),
+                            24,
+                            13.0,
+                            theme::TEXT_PRIMARY,
+                            active,
+                        ),
+                        marquee::marquee_line(
+                            track.display_artist(),
+                            26,
+                            11.0,
+                            theme::TEXT_SECONDARY,
+                            false,
+                        ),
                     ]
                     .spacing(1)
+                    .width(Length::Fill)
                 )
                 .width(Length::Fill)
-                .padding([6, 8])
+                .padding([6, 10])
                 .style(move |_t, status| {
                     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
                     theme::pill_button_style(active, hovered)
                 })
                 .on_press((p.on_play_index)(idx)),
-                button(text("↑").size(11))
-                    .padding([4, 6])
-                    .style(|_t, status| {
-                        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                        theme::pill_button_style(false, hovered)
-                    })
-                    .on_press((p.on_move_up)(idx)),
-                button(text("↓").size(11))
-                    .padding([4, 6])
-                    .style(|_t, status| {
-                        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                        theme::pill_button_style(false, hovered)
-                    })
-                    .on_press((p.on_move_down)(idx)),
-                button(text("×").size(12))
-                    .padding([4, 6])
-                    .style(|_t, status| {
-                        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                        theme::pill_button_style(false, hovered)
-                    })
-                    .on_press((p.on_remove)(idx)),
+                row_actions,
             ]
-            .spacing(3)
+            .spacing(6)
             .align_y(Alignment::Center),
         );
     }
 
-    glass_surface::glass_panel(
+    let padded_list = container(list).padding(iced::Padding {
+        top: 0.0,
+        right: 14.0,
+        bottom: 24.0,
+        left: 0.0,
+    });
+
+    container(
         column![
             header,
-            scrollable(iced::widget::container(list).padding(iced::Padding {
-                top: 0.0,
-                right: 12.0,
-                bottom: 24.0,
-                left: 0.0,
-            }))
-            .height(Length::Fill)
-            .direction(scrollable::Direction::Vertical(theme::glass_scrollbar()))
-            .style(theme::glass_scrollable_style),
+            scrollable(padded_list)
+                .height(Length::Fill)
+                .direction(scrollable::Direction::Vertical(theme::glass_scrollbar()))
+                .style(theme::glass_scrollable_style),
         ]
         .spacing(12),
-        330.0,
-        p.glass_intensity,
     )
+    .width(Length::Fixed(348.0))
+    .height(Length::Fill)
+    .padding(18)
+    .style(move |_| theme::glass_overlay_style(p.glass_intensity, p.palette, p.progress, 18.0))
+    .into()
 }

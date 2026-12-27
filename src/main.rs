@@ -88,7 +88,7 @@ fn main() -> iced::Result {
     let cfg = AppConfig::load();
     diagnostics::breadcrumb("config loaded");
 
-    let win_size = Size::new(cfg.window.width.max(680.0), cfg.window.height.max(480.0));
+    let win_size = Size::new(cfg.window.width.max(720.0), cfg.window.height.max(520.0));
     diagnostics::breadcrumb(&format!(
         "starting iced window ({}x{}, WGPU_BACKEND={})",
         win_size.width,
@@ -102,7 +102,8 @@ fn main() -> iced::Result {
         .antialiasing(true)
         .window(window::Settings {
             size: win_size,
-            min_size: Some(Size::new(680.0, 480.0)),
+            // Win32 WM_GETMINMAXINFO enforces 720x520 in normal mode while allowing 420x92 Mini Player.
+            min_size: Some(Size::new(380.0, 84.0)),
             decorations: false,
             transparent: false,
             resizable: true,
