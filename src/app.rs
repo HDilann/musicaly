@@ -25,6 +25,7 @@ use crate::ui::animation::{ease_out_cubic, Spring};
 use crate::ui::shaders::AmbientMeshProgram;
 use crate::ui::theme;
 use crate::ui::views::library::{self, LibraryTab, SortOrder};
+use crate::ui::views::lyrics_view::LyricsAnimState;
 use crate::ui::views::{lyrics_view, mini_player, now_playing, queue_drawer, settings_eq};
 use crate::ui::widgets::pill_dock::{self, PillDockProps};
 use crate::ui::widgets::{icons, seekbar};
@@ -120,6 +121,9 @@ pub enum Message {
     SetGlassIntensity(f32),
     SetTheme(ThemeMode),
     SetReduceMotion(bool),
+    SetLyricsBlur(bool),
+    LyricHovered(Option<usize>),
+    LyricScrolled(f32),
     SetMinimizeToTray(bool),
     SetFadeOnPause(bool),
     SetFadeOnTrackSwitch(bool),
@@ -153,6 +157,7 @@ pub struct MusicalyApp {
     view_switch_spring: Spring,
     traffic_hover_spring: Spring,
     lyrics_spring: Spring,
+    lyrics_anim: LyricsAnimState,
     window_focused: bool,
     window_size: (f32, f32),
     bounds_dirty_since: Option<Instant>,
@@ -272,6 +277,7 @@ impl MusicalyApp {
             view_switch_spring: Spring::new(1.0, 240.0, 24.0),
             traffic_hover_spring: Spring::new(0.0, 340.0, 28.0),
             lyrics_spring: Spring::new(0.0, 240.0, 24.0),
+            lyrics_anim: LyricsAnimState::new(),
             window_focused: true,
             window_size: (
                 config.window.width.max(720.0),
@@ -384,6 +390,7 @@ impl MusicalyApp {
             || !self.view_switch_spring.is_settled()
             || !self.traffic_hover_spring.is_settled()
             || !self.lyrics_spring.is_settled()
+            || (self.lyrics_open && !self.lyrics_anim.is_settled())
     }
 
     pub fn update(&mut self, msg: Message) -> Task<Message> {
@@ -410,6 +417,16 @@ impl MusicalyApp {
                     self.view_switch_spring.tick(dt);
                     self.traffic_hover_spring.tick(dt);
                     self.lyrics_spring.tick(dt);
+                    if self.lyrics_open || self.lyrics_spring.value > 0.005 {
+                        let active = self.lyrics.active_index(self.position_secs);
+                        self.lyrics_anim.tick(
+                            &self.lyrics,
+                            active,
+                            dt,
+                            self.config.reduce_motion,
+                            self.config.lyrics_blur,
+                        );
+                    }
                     if self.palette_progress < 1.0 {
                         self.palette_progress = (self.palette_progress + dt * 1.4).min(1.0);
                     }
@@ -1106,6 +1123,20 @@ impl MusicalyApp {
                 self.persist_session();
                 Task::none()
             }
+            Message::SetLyricsBlur(on) => {
+                self.config.lyrics_blur = on;
+                self.lyrics_anim.settled = false;
+                self.persist_session();
+                Task::none()
+            }
+            Message::LyricHovered(idx) => {
+                self.lyrics_anim.set_hovered(idx);
+                Task::none()
+            }
+            Message::LyricScrolled(dy) => {
+                self.lyrics_anim.add_scroll_delta(dy);
+                Task::none()
+            }
             Message::SetMinimizeToTray(on) => {
                 self.config.minimize_to_tray = on;
                 if on && self.tray.is_none() {
@@ -1214,6 +1245,7 @@ impl MusicalyApp {
                 on_set_glass_intensity: Box::new(Message::SetGlassIntensity),
                 on_set_theme: Box::new(Message::SetTheme),
                 on_set_reduce_motion: Box::new(Message::SetReduceMotion),
+                on_set_lyrics_blur: Box::new(Message::SetLyricsBlur),
                 on_set_tray: Box::new(Message::SetMinimizeToTray),
                 on_set_fade_on_pause: Box::new(Message::SetFadeOnPause),
                 on_set_fade_on_track_switch: Box::new(Message::SetFadeOnTrackSwitch),
@@ -1222,6 +1254,7 @@ impl MusicalyApp {
         } else if self.lyrics_open {
             lyrics_view::view(lyrics_view::LyricsViewProps {
                 lyrics: &self.lyrics,
+                anim: &self.lyrics_anim,
                 position_secs: self.position_secs,
                 title: track.map(|t| t.display_title()).unwrap_or("No Track"),
                 artist: track.map(|t| t.display_artist()).unwrap_or("musicaly"),
@@ -1231,7 +1264,10 @@ impl MusicalyApp {
                 window_width: self.window_size.0,
                 window_height: self.window_size.1,
                 progress: self.lyrics_spring.value.clamp(0.0, 1.0),
+                lyrics_blur: self.config.lyrics_blur,
                 on_seek: Box::new(Message::SeekTo),
+                on_hover: Box::new(Message::LyricHovered),
+                on_scroll: Box::new(Message::LyricScrolled),
                 on_toggle_play: Message::TogglePlay,
             })
         } else if self.active_view == ActiveView::Library {
@@ -1940,6 +1976,7 @@ impl MusicalyApp {
 
         let meta = extract_metadata(&track.path);
         self.lyrics = load_lyrics_for_track(&track.path, meta.embedded_lyrics.as_deref());
+        self.lyrics_anim.reset(self.lyrics.lines.len());
 
         if let Some(art) = self
             .artwork_cache

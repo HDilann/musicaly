@@ -21,6 +21,7 @@ pub struct SettingsProps<'a, M> {
     pub on_set_glass_intensity: Box<dyn Fn(f32) -> M + 'a>,
     pub on_set_theme: Box<dyn Fn(ThemeMode) -> M + 'a>,
     pub on_set_reduce_motion: Box<dyn Fn(bool) -> M + 'a>,
+    pub on_set_lyrics_blur: Box<dyn Fn(bool) -> M + 'a>,
     pub on_set_tray: Box<dyn Fn(bool) -> M + 'a>,
     pub on_set_fade_on_pause: Box<dyn Fn(bool) -> M + 'a>,
     pub on_set_fade_on_track_switch: Box<dyn Fn(bool) -> M + 'a>,
@@ -257,6 +258,10 @@ pub fn view<'a, M: Clone + 'a>(p: SettingsProps<'a, M>) -> Element<'a, M> {
             toggler(p.config.reduce_motion)
                 .label("Reduce Motion")
                 .on_toggle(p.on_set_reduce_motion)
+                .style(theme::glass_toggler_style),
+            toggler(p.config.lyrics_blur)
+                .label("Lyrics Blur")
+                .on_toggle(p.on_set_lyrics_blur)
                 .style(theme::glass_toggler_style),
             toggler(p.config.minimize_to_tray)
                 .label("Minimize to Tray")
