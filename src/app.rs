@@ -251,6 +251,11 @@ impl MusicalyApp {
             None
         };
 
+        let initial_window_size = (
+            config.window.width.max(720.0),
+            config.window.height.max(520.0),
+        );
+
         let mut app = Self {
             config,
             db,
@@ -279,10 +284,7 @@ impl MusicalyApp {
             lyrics_spring: Spring::new(0.0, 240.0, 24.0),
             lyrics_anim: LyricsAnimState::new(),
             window_focused: true,
-            window_size: (
-                config.window.width.max(720.0),
-                config.window.height.max(520.0),
-            ),
+            window_size: initial_window_size,
             bounds_dirty_since: None,
             last_frame_instant: Instant::now(),
             last_mini_click: None,

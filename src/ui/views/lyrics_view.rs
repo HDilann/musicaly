@@ -227,7 +227,7 @@ impl LyricsAnimState {
 
         for i in 0..count {
             let target_y = cum_y[i] - anchor_y + self.manual_scroll_offset;
-            let (base_blur, base_opacity, base_scale) = match active {
+            let (base_blur, base_opacity, base_scale): (f32, f32, f32) = match active {
                 Some(act) => {
                     let dist = i as isize - act as isize;
                     match dist {
