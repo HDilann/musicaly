@@ -160,7 +160,7 @@ pub fn volume<'a, M: 'a>(size: f32, color: Color, muted: bool) -> Element<'a, M>
 
 pub fn lyrics_mic<'a, M: 'a>(size: f32, color: Color) -> Element<'a, M> {
     icon_svg(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5A3.5 3.5 0 0 1 7.5 3h9A3.5 3.5 0 0 1 20 6.5v7A3.5 3.5 0 0 1 16.5 17H11l-4.5 3.5V17h0A3.5 3.5 0 0 1 4 13.5v-7z"/><path d="M8 8h8M8 11.2h6.5M8 14.2h4"/></svg>"#,
         size,
         color,
     )

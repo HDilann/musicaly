@@ -5,6 +5,8 @@ use std::path::Path;
 pub struct LyricLine {
     pub timestamp_secs: Option<f64>,
     pub text: String,
+    /// Optional secondary / translation line sharing the same `.lrc` timestamp.
+    pub secondary: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -91,12 +93,14 @@ pub fn parse_lyrics(raw: &str) -> LyricsDocument {
                 synced_lines.push(LyricLine {
                     timestamp_secs: Some(ts),
                     text: cleaned.clone(),
+                    secondary: None,
                 });
             }
         } else if !trimmed.starts_with('[') {
             plain_lines.push(LyricLine {
                 timestamp_secs: None,
                 text: cleaned,
+                secondary: None,
             });
         }
     }
@@ -108,9 +112,24 @@ pub fn parse_lyrics(raw: &str) -> LyricsDocument {
                 .partial_cmp(&b.timestamp_secs.unwrap_or(0.0))
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
+
+        // Merge consecutive lines sharing the exact same timestamp into primary + secondary.
+        let mut merged: Vec<LyricLine> = Vec::with_capacity(synced_lines.len());
+        for line in synced_lines {
+            if let Some(prev) = merged.last_mut() {
+                if let (Some(t1), Some(t2)) = (prev.timestamp_secs, line.timestamp_secs) {
+                    if (t1 - t2).abs() < 0.02 && prev.secondary.is_none() && !line.text.is_empty() {
+                        prev.secondary = Some(line.text);
+                        continue;
+                    }
+                }
+            }
+            merged.push(line);
+        }
+
         LyricsDocument {
             synced: true,
-            lines: synced_lines,
+            lines: merged,
         }
     } else {
         LyricsDocument {
@@ -171,5 +190,17 @@ mod tests {
         let doc = parse_lyrics(raw);
         assert!(doc.synced);
         assert_eq!(doc.lines[0].text, "Hello world");
+    }
+
+    #[test]
+    fn merges_bilingual_same_timestamp_lines() {
+        let raw = "[00:05.00]I wanna get better\n[00:05.00]Aku ingin menjadi lebih baik\n";
+        let doc = parse_lyrics(raw);
+        assert_eq!(doc.lines.len(), 1);
+        assert_eq!(doc.lines[0].text, "I wanna get better");
+        assert_eq!(
+            doc.lines[0].secondary.as_deref(),
+            Some("Aku ingin menjadi lebih baik")
+        );
     }
 }

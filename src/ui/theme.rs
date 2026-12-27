@@ -146,23 +146,18 @@ pub fn glass_panel_style(intensity: f32) -> container::Style {
     }
 }
 
-pub fn cover_frame_style(palette: AmbientPalette) -> container::Style {
+pub fn cover_frame_style(_palette: AmbientPalette, radius: f32) -> container::Style {
     container::Style {
-        background: Some(Background::Color(Color::from_rgba(0.08, 0.08, 0.10, 0.90))),
+        background: None,
         border: Border {
-            color: Color::from_rgba(1.0, 1.0, 1.0, 0.18),
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.10),
             width: 1.0,
-            radius: Radius::from(COVER_RADIUS),
+            radius: Radius::from(radius),
         },
         shadow: Shadow {
-            color: Color::from_rgba(
-                palette.primary[0] * 0.45,
-                palette.primary[1] * 0.45,
-                palette.primary[2] * 0.45,
-                0.55,
-            ),
-            offset: Vector::new(0.0, 20.0),
-            blur_radius: 48.0,
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.48),
+            offset: Vector::new(0.0, 14.0),
+            blur_radius: 36.0,
         },
         text_color: Some(TEXT_PRIMARY),
     }

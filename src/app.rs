@@ -58,6 +58,9 @@ pub enum Message {
     CursorMovedNormalized(f32, f32),
     WindowFocusChanged(bool),
     TrafficHover(bool),
+    WindowResized(f32, f32),
+    WindowMoved(f32, f32),
+    WindowCloseRequested,
 
     // Navigation & panels
     SwitchToLibrary,
@@ -149,7 +152,10 @@ pub struct MusicalyApp {
     popover_spring: Spring,
     view_switch_spring: Spring,
     traffic_hover_spring: Spring,
+    lyrics_spring: Spring,
     window_focused: bool,
+    window_size: (f32, f32),
+    bounds_dirty_since: Option<Instant>,
     last_frame_instant: Instant,
     last_mini_click: Option<Instant>,
 
@@ -265,7 +271,13 @@ impl MusicalyApp {
             popover_spring: Spring::new(0.0, 320.0, 28.0),
             view_switch_spring: Spring::new(1.0, 240.0, 24.0),
             traffic_hover_spring: Spring::new(0.0, 340.0, 28.0),
+            lyrics_spring: Spring::new(0.0, 240.0, 24.0),
             window_focused: true,
+            window_size: (
+                config.window.width.max(720.0),
+                config.window.height.max(520.0),
+            ),
+            bounds_dirty_since: None,
             last_frame_instant: Instant::now(),
             last_mini_click: None,
 
@@ -342,6 +354,15 @@ impl MusicalyApp {
             iced::Event::Window(window::Event::Unfocused) => {
                 Some(Message::WindowFocusChanged(false))
             }
+            iced::Event::Window(window::Event::Resized(size)) => {
+                Some(Message::WindowResized(size.width, size.height))
+            }
+            iced::Event::Window(window::Event::Moved(pos)) => {
+                Some(Message::WindowMoved(pos.x, pos.y))
+            }
+            iced::Event::Window(window::Event::CloseRequested) => {
+                Some(Message::WindowCloseRequested)
+            }
             iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
                 Some(Message::CursorMovedNormalized(
                     (position.x / 1120.0).clamp(0.0, 1.0),
@@ -362,6 +383,7 @@ impl MusicalyApp {
             || !self.popover_spring.is_settled()
             || !self.view_switch_spring.is_settled()
             || !self.traffic_hover_spring.is_settled()
+            || !self.lyrics_spring.is_settled()
     }
 
     pub fn update(&mut self, msg: Message) -> Task<Message> {
@@ -379,6 +401,7 @@ impl MusicalyApp {
                     self.popover_spring.snap(self.popover_spring.target);
                     self.view_switch_spring.snap(self.view_switch_spring.target);
                     self.traffic_hover_spring.snap(self.traffic_hover_spring.target);
+                    self.lyrics_spring.snap(self.lyrics_spring.target);
                     self.palette_progress = 1.0;
                 } else {
                     self.cover_hover_spring.tick(dt);
@@ -386,6 +409,7 @@ impl MusicalyApp {
                     self.popover_spring.tick(dt);
                     self.view_switch_spring.tick(dt);
                     self.traffic_hover_spring.tick(dt);
+                    self.lyrics_spring.tick(dt);
                     if self.palette_progress < 1.0 {
                         self.palette_progress = (self.palette_progress + dt * 1.4).min(1.0);
                     }
@@ -511,6 +535,14 @@ impl MusicalyApp {
                     );
                 }
 
+                // Debounced save ~400 ms after resize/move finishes.
+                if let Some(dirty_at) = self.bounds_dirty_since {
+                    if now.duration_since(dirty_at) >= Duration::from_millis(400) {
+                        self.bounds_dirty_since = None;
+                        self.persist_session();
+                    }
+                }
+
                 // Periodically persist playback position.
                 if now.duration_since(self.last_save) >= Duration::from_secs(10) {
                     self.persist_session();
@@ -537,6 +569,11 @@ impl MusicalyApp {
                     self.smtc.is_some(),
                     self.tray.is_some()
                 ));
+                if self.config.window.maximized {
+                    if let Some(id) = self.window_id {
+                        return window::maximize(id, true);
+                    }
+                }
                 Task::none()
             }
             Message::WindowHandleReady(None) => Task::none(),
@@ -548,10 +585,42 @@ impl MusicalyApp {
                 }
             }
             Message::ToggleMaximize => {
+                self.config.window.maximized = !self.config.window.maximized;
+                self.persist_session();
                 if let Some(id) = self.window_id {
                     window::toggle_maximize(id)
                 } else {
                     Task::none()
+                }
+            }
+            Message::WindowResized(w, h) => {
+                // Only record main-window logical bounds when not in Mini Player and not maximized.
+                if self.active_view != ActiveView::MiniPlayer && !self.config.window.maximized {
+                    let cw = w.max(720.0);
+                    let ch = h.max(520.0);
+                    self.window_size = (cw, ch);
+                    self.config.window.width = cw;
+                    self.config.window.height = ch;
+                    self.bounds_dirty_since = Some(Instant::now());
+                } else if self.active_view != ActiveView::MiniPlayer {
+                    self.window_size = (w, h);
+                }
+                Task::none()
+            }
+            Message::WindowMoved(x, y) => {
+                if self.active_view != ActiveView::MiniPlayer && !self.config.window.maximized {
+                    self.config.window.x = Some(x);
+                    self.config.window.y = Some(y);
+                    self.bounds_dirty_since = Some(Instant::now());
+                }
+                Task::none()
+            }
+            Message::WindowCloseRequested => {
+                self.persist_session();
+                if let Some(id) = self.window_id {
+                    window::close(id)
+                } else {
+                    iced::exit()
                 }
             }
             Message::CloseWindow => {
@@ -683,6 +752,12 @@ impl MusicalyApp {
                 self.lyrics_open = !self.lyrics_open;
                 self.settings_open = false;
                 self.set_popover(ActivePopover::None);
+                let target = if self.lyrics_open { 1.0 } else { 0.0 };
+                if self.config.reduce_motion {
+                    self.lyrics_spring.snap(target);
+                } else {
+                    self.lyrics_spring.set_target(target);
+                }
                 Task::none()
             }
             Message::ToggleQueue => {
@@ -1145,13 +1220,20 @@ impl MusicalyApp {
                 on_close: Message::ToggleSettings,
             })
         } else if self.lyrics_open {
-            lyrics_view::view(
-                &self.lyrics,
-                self.position_secs,
-                self.config.glass_intensity,
-                Message::SeekTo,
-                Message::ToggleLyrics,
-            )
+            lyrics_view::view(lyrics_view::LyricsViewProps {
+                lyrics: &self.lyrics,
+                position_secs: self.position_secs,
+                title: track.map(|t| t.display_title()).unwrap_or("No Track"),
+                artist: track.map(|t| t.display_artist()).unwrap_or("musicaly"),
+                spec_badge: track.map(|t| t.spec_badge()).unwrap_or_default(),
+                cover_handle: self.current_cover.clone(),
+                palette,
+                window_width: self.window_size.0,
+                window_height: self.window_size.1,
+                progress: self.lyrics_spring.value.clamp(0.0, 1.0),
+                on_seek: Box::new(Message::SeekTo),
+                on_toggle_play: Message::TogglePlay,
+            })
         } else if self.active_view == ActiveView::Library {
             library::view(library::LibraryProps {
                 tab: self.library_tab,
@@ -1692,8 +1774,8 @@ impl MusicalyApp {
                         e.set_muted(self.config.muted);
                     }
                 }
-                "l" | "L" => self.lyrics_open = !self.lyrics_open,
-                "q" | "Q" => self.queue_open = !self.queue_open,
+                "l" | "L" => return self.update(Message::ToggleLyrics),
+                "q" | "Q" => return self.update(Message::ToggleQueue),
                 "s" | "S" => self.config.shuffle = !self.config.shuffle,
                 "r" | "R" => self.config.repeat = self.config.repeat.next(),
                 "f" | "F" => {
@@ -1863,7 +1945,7 @@ impl MusicalyApp {
             .artwork_cache
             .get_or_extract(&track.path, meta.cover_art.as_deref())
         {
-            self.current_cover = Some(image::Handle::from_bytes(art.bytes));
+            self.current_cover = Some(image::Handle::from_rgba(art.width, art.height, art.rgba));
             self.set_target_palette(art.palette);
         } else {
             self.current_cover = None;

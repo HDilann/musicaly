@@ -283,6 +283,26 @@ pub fn focus_window(hwnd_raw: isize) {
 #[cfg(not(target_os = "windows"))]
 pub fn focus_window(_hwnd_raw: isize) {}
 
+/// Return `true` if the given window rectangle intersects any connected monitor's work area.
+#[cfg(target_os = "windows")]
+pub fn is_rect_on_any_monitor(x: f32, y: f32, w: f32, h: f32) -> bool {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONULL};
+
+    let rc = RECT {
+        left: x.round() as i32,
+        top: y.round() as i32,
+        right: (x + w).round() as i32,
+        bottom: (y + h).round() as i32,
+    };
+    unsafe { !MonitorFromRect(&rc, MONITOR_DEFAULTTONULL).is_null() }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn is_rect_on_any_monitor(_x: f32, _y: f32, _w: f32, _h: f32) -> bool {
+    true
+}
+
 /// Reveal an audio file in Windows Explorer.
 pub fn reveal_in_explorer(path: &Path) {
     let arg = format!("/select,\"{}\"", path.display());

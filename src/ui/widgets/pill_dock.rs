@@ -194,7 +194,7 @@ pub fn pill_dock<'a, M: Clone + 'a>(p: PillDockProps<'a, M>) -> Element<'a, M> {
             icons::lyrics_mic(
                 16.0,
                 if p.lyrics_open {
-                    theme::TEXT_PRIMARY
+                    Color::WHITE
                 } else {
                     theme::TEXT_SECONDARY
                 }

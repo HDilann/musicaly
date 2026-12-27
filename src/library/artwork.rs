@@ -49,7 +49,9 @@ fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 
 #[derive(Clone)]
 pub struct CachedArtwork {
-    pub bytes: Vec<u8>,
+    pub rgba: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
     pub palette: AmbientPalette,
 }
 
@@ -77,21 +79,25 @@ impl ArtworkCache {
         let disk_path = self.thumbnail_path(track_path);
         if disk_path.exists() {
             if let Ok(bytes) = fs::read(&disk_path) {
-                let palette = extract_palette_from_bytes(&bytes);
-                let item = CachedArtwork { bytes, palette };
-                self.lru.put(track_path.to_path_buf(), item.clone());
-                return Some(item);
+                if let Some(img) = image::load_from_memory(&bytes).ok() {
+                    let palette = extract_palette_from_image(&img);
+                    let (rgba, width, height) = build_rounded_square_rgba(&img, 512, 0.052);
+                    let item = CachedArtwork {
+                        rgba,
+                        width,
+                        height,
+                        palette,
+                    };
+                    self.lru.put(track_path.to_path_buf(), item.clone());
+                    return Some(item);
+                }
             }
         }
 
         let art_bytes = raw_art.map(|b| b.to_vec()).or_else(|| find_sidecar_cover(track_path))?;
-        let (thumb_bytes, palette) = process_artwork(&art_bytes)?;
+        let (thumb_bytes, item) = process_artwork(&art_bytes)?;
         let _ = fs::write(&disk_path, &thumb_bytes);
 
-        let item = CachedArtwork {
-            bytes: thumb_bytes,
-            palette,
-        };
         self.lru.put(track_path.to_path_buf(), item.clone());
         Some(item)
     }
@@ -117,7 +123,7 @@ fn find_sidecar_cover(track_path: &Path) -> Option<Vec<u8>> {
     None
 }
 
-fn process_artwork(raw: &[u8]) -> Option<(Vec<u8>, AmbientPalette)> {
+fn process_artwork(raw: &[u8]) -> Option<(Vec<u8>, CachedArtwork)> {
     let img = image::load_from_memory(raw).ok()?;
     let palette = extract_palette_from_image(&img);
 
@@ -134,9 +140,67 @@ fn process_artwork(raw: &[u8]) -> Option<(Vec<u8>, AmbientPalette)> {
         .to_rgb8()
         .write_to(&mut cursor, image::ImageFormat::Jpeg)
         .ok()?;
-    Some((out, palette))
+
+    let (rgba, width, height) = build_rounded_square_rgba(&resized, 512, 0.052);
+    Some((
+        out,
+        CachedArtwork {
+            rgba,
+            width,
+            height,
+            palette,
+        },
+    ))
 }
 
+/// Center-crop to a crisp square and apply an anti-aliased SDF rounded-rectangle alpha mask
+/// so `iced::widget::image` renders true smooth rounded corners (since container clipping
+/// in `iced 0.13` only clips to sharp rectangles).
+fn build_rounded_square_rgba(
+    img: &image::DynamicImage,
+    target_size: u32,
+    radius_ratio: f32,
+) -> (Vec<u8>, u32, u32) {
+    let (w, h) = img.dimensions();
+    let side = w.min(h).max(1);
+    let x0 = (w - side) / 2;
+    let y0 = (h - side) / 2;
+    let cropped = img.crop_imm(x0, y0, side, side);
+    let square = if side != target_size {
+        cropped.resize_exact(target_size, target_size, image::imageops::FilterType::Triangle)
+    } else {
+        cropped
+    };
+
+    let mut rgba_img = square.to_rgba8();
+    let size = target_size as f32;
+    let half = size * 0.5;
+    let radius = (size * radius_ratio).clamp(2.0, half);
+    let inner = half - radius;
+
+    for y in 0..target_size {
+        let py = y as f32 + 0.5 - half;
+        for x in 0..target_size {
+            let px = x as f32 + 0.5 - half;
+            let dx = px.abs() - inner;
+            let dy = py.abs() - inner;
+            if dx > 0.0 && dy > 0.0 {
+                let dist = (dx * dx + dy * dy).sqrt() - radius;
+                if dist > 0.5 {
+                    rgba_img.get_pixel_mut(x, y)[3] = 0;
+                } else if dist > -0.5 {
+                    let coverage = (0.5 - dist).clamp(0.0, 1.0);
+                    let pixel = rgba_img.get_pixel_mut(x, y);
+                    pixel[3] = ((pixel[3] as f32) * coverage).round() as u8;
+                }
+            }
+        }
+    }
+
+    (rgba_img.into_raw(), target_size, target_size)
+}
+
+#[allow(dead_code)]
 pub fn extract_palette_from_bytes(bytes: &[u8]) -> AmbientPalette {
     image::load_from_memory(bytes)
         .map(|img| extract_palette_from_image(&img))

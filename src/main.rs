@@ -89,10 +89,19 @@ fn main() -> iced::Result {
     diagnostics::breadcrumb("config loaded");
 
     let win_size = Size::new(cfg.window.width.max(720.0), cfg.window.height.max(520.0));
+    let win_position = match (cfg.window.x, cfg.window.y) {
+        (Some(x), Some(y))
+            if os::window::is_rect_on_any_monitor(x, y, win_size.width, win_size.height) =>
+        {
+            window::Position::Specific(iced::Point::new(x, y))
+        }
+        _ => window::Position::Centered,
+    };
     diagnostics::breadcrumb(&format!(
-        "starting iced window ({}x{}, WGPU_BACKEND={})",
+        "starting iced window ({}x{}, maximized={}, WGPU_BACKEND={})",
         win_size.width,
         win_size.height,
+        cfg.window.maximized,
         std::env::var("WGPU_BACKEND").unwrap_or_else(|_| "default".into())
     ));
 
@@ -102,6 +111,7 @@ fn main() -> iced::Result {
         .antialiasing(true)
         .window(window::Settings {
             size: win_size,
+            position: win_position,
             // Win32 WM_GETMINMAXINFO enforces 720x520 in normal mode while allowing 420x92 Mini Player.
             min_size: Some(Size::new(380.0, 84.0)),
             decorations: false,

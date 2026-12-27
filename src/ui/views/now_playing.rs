@@ -100,6 +100,7 @@ pub fn view<'a, M: Clone + 'a>(p: NowPlayingProps<'a, M>) -> Element<'a, M> {
     }
 
     let art_size = 360.0_f32;
+    let art_radius = art_size * 0.052;
     let base_artwork: Element<'a, M> = if let Some(handle) = p.cover_handle {
         container(
             image(handle)
@@ -109,7 +110,7 @@ pub fn view<'a, M: Clone + 'a>(p: NowPlayingProps<'a, M>) -> Element<'a, M> {
         )
         .width(art_size)
         .height(art_size)
-        .style(move |_theme| theme::cover_frame_style(p.palette))
+        .style(move |_theme| theme::cover_frame_style(p.palette, art_radius))
         .into()
     } else {
         container(icons::logo_mark(110.0, Color::from_rgba(1.0, 1.0, 1.0, 0.25)))
@@ -117,7 +118,10 @@ pub fn view<'a, M: Clone + 'a>(p: NowPlayingProps<'a, M>) -> Element<'a, M> {
             .height(art_size)
             .center_x(art_size)
             .center_y(art_size)
-            .style(move |_theme| theme::cover_frame_style(p.palette))
+            .style(move |_theme| container::Style {
+                background: Some(Background::Color(Color::from_rgba(0.08, 0.08, 0.10, 0.90))),
+                ..theme::cover_frame_style(p.palette, art_radius)
+            })
             .into()
     };
 
@@ -170,7 +174,7 @@ pub fn view<'a, M: Clone + 'a>(p: NowPlayingProps<'a, M>) -> Element<'a, M> {
                     0.28 * hover_t,
                 ))),
                 border: Border {
-                    radius: Radius::from(theme::COVER_RADIUS),
+                    radius: Radius::from(art_radius),
                     ..Border::default()
                 },
                 ..container::Style::default()
