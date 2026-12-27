@@ -377,31 +377,37 @@ pub fn view<'a, M: Clone + 'a>(p: LyricsViewProps<'a, M>) -> Element<'a, M> {
     };
 
     if is_wide {
-        let avail_h = (p.window_height - 230.0).max(180.0);
-        let col_w = (p.window_width * 0.36).max(200.0);
-        let art_size = avail_h.min(col_w).clamp(180.0, 380.0);
-        let art_radius = art_size * 0.052;
+        let header_h = 48.0_f32;
+        let dock_reserved_h = 92.0_f32;
+        let outer_pad = (p.window_width * 0.055).clamp(36.0, 96.0);
+        let col_gap = (p.window_width * 0.045).clamp(32.0, 72.0);
+        let inner_w = (p.window_width - outer_pad * 2.0 - col_gap).max(200.0);
+        let left_w = (inner_w * 0.40).clamp(240.0, 440.0);
+        let right_w = (inner_w - left_w).max(280.0);
+        let avail_h = (p.window_height - header_h - dock_reserved_h - 36.0).max(220.0);
+        let cover_sz = left_w.min(avail_h - 88.0).clamp(180.0, 420.0);
+        let art_radius = cover_sz * 0.052;
 
         let art_el: Element<'a, M> = if let Some(handle) = p.cover_handle {
             container(
                 image(handle)
-                    .width(art_size)
-                    .height(art_size)
+                    .width(Length::Fixed(cover_sz))
+                    .height(Length::Fixed(cover_sz))
                     .content_fit(ContentFit::Cover),
             )
-            .width(art_size)
-            .height(art_size)
+            .width(Length::Fixed(cover_sz))
+            .height(Length::Fixed(cover_sz))
             .style(move |_| theme::cover_frame_style(p.palette, art_radius))
             .into()
         } else {
             container(icons::logo_mark(
-                art_size * 0.30,
+                cover_sz * 0.30,
                 Color::from_rgba(1.0, 1.0, 1.0, 0.25),
             ))
-            .width(art_size)
-            .height(art_size)
-            .center_x(art_size)
-            .center_y(art_size)
+            .width(Length::Fixed(cover_sz))
+            .height(Length::Fixed(cover_sz))
+            .center_x(Length::Fixed(cover_sz))
+            .center_y(Length::Fixed(cover_sz))
             .style(move |_| container::Style {
                 background: Some(Background::Color(Color::from_rgba(0.08, 0.08, 0.10, 0.90))),
                 ..theme::cover_frame_style(p.palette, art_radius)
@@ -409,18 +415,47 @@ pub fn view<'a, M: Clone + 'a>(p: LyricsViewProps<'a, M>) -> Element<'a, M> {
             .into()
         };
 
-        let left_meta = column![
-            marquee::marquee_line(p.title, 34, 21.0, theme::TEXT_PRIMARY, true),
+        let title_max_chars = ((cover_sz / 10.5).floor() as usize).clamp(18, 40);
+        let artist_max_chars = ((cover_sz / 11.5).floor() as usize).clamp(16, 36);
+
+        let sub_row: Element<'a, M> = if cover_sz < 280.0 {
+            column![
+                marquee::marquee_line(
+                    p.artist,
+                    artist_max_chars,
+                    14.0,
+                    theme::TEXT_SECONDARY,
+                    false
+                ),
+                text(p.spec_badge).size(10.5).color(theme::TEXT_MUTED),
+            ]
+            .spacing(2)
+            .width(Length::Fixed(cover_sz))
+            .into()
+        } else {
             row![
-                marquee::marquee_line(p.artist, 30, 14.5, theme::TEXT_SECONDARY, false),
-                Space::with_width(Length::Fill),
+                container(marquee::marquee_line(
+                    p.artist,
+                    artist_max_chars,
+                    14.5,
+                    theme::TEXT_SECONDARY,
+                    false
+                ))
+                .width(Length::Fill),
                 text(p.spec_badge).size(11.0).color(theme::TEXT_MUTED),
             ]
-            .width(art_size)
-            .align_y(Alignment::Center),
+            .spacing(8)
+            .width(Length::Fixed(cover_sz))
+            .align_y(Alignment::Center)
+            .into()
+        };
+
+        let left_meta = column![
+            marquee::marquee_line(p.title, title_max_chars, 21.0, theme::TEXT_PRIMARY, true),
+            sub_row,
         ]
         .spacing(4)
-        .width(art_size)
+        .width(Length::Fixed(cover_sz))
         .align_x(Alignment::Start);
 
         let left_col = container(
@@ -431,34 +466,41 @@ pub fn view<'a, M: Clone + 'a>(p: LyricsViewProps<'a, M>) -> Element<'a, M> {
                 Space::with_height(16),
                 left_meta,
             ]
+            .width(Length::Fixed(cover_sz))
             .align_x(Alignment::Start),
         )
-        .width(Length::FillPortion(42))
-        .height(Length::Fill)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill);
+        .width(Length::Fixed(left_w))
+        .height(Length::Fixed(avail_h))
+        .center_x(Length::Fixed(left_w))
+        .center_y(Length::Fixed(avail_h));
 
         let slide_in = (1.0 - t) * 28.0;
         let right_col = container(lyrics_body)
-            .width(Length::FillPortion(58))
-            .height(Length::Fill)
+            .width(Length::Fixed(right_w))
+            .height(Length::Fixed(avail_h))
+            .clip(true)
             .padding(iced::Padding {
-                top: 8.0,
-                right: 28.0,
-                bottom: 8.0,
-                left: (12.0 + slide_in).max(0.0),
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: slide_in.max(0.0),
             });
 
         container(
             row![left_col, right_col]
-                .spacing(24)
-                .width(Length::Fill)
-                .height(Length::Fill)
+                .spacing(col_gap)
                 .align_y(Alignment::Center),
         )
         .width(Length::Fill)
         .height(Length::Fill)
-        .padding([8, 28])
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .padding(iced::Padding {
+            top: 8.0,
+            right: outer_pad,
+            bottom: 8.0,
+            left: outer_pad,
+        })
         .into()
     } else {
         let thumb_size = 56.0_f32;
@@ -526,16 +568,46 @@ struct LyricsCanvas<'a, M> {
 }
 
 impl<'a, M> LyricsCanvas<'a, M> {
+    fn tight_line_bounds(&self, bounds: Rectangle, i: usize, y: f32) -> (f32, f32) {
+        let Some(line) = self.lyrics.lines.get(i) else {
+            return (0.0, 0.0);
+        };
+        let anim = self.anim.lines.get(i);
+        let scale = anim.map(|a| a.scale).unwrap_or(1.0);
+        let font_size = (self.base_font * scale).clamp(16.0, 34.0);
+        let primary_chars = line.text.chars().count() as f32;
+        let primary_w = primary_chars * font_size * 0.56;
+        let sec_w = line
+            .secondary
+            .as_ref()
+            .map(|s| s.chars().count() as f32 * (font_size * 0.62) * 0.54)
+            .unwrap_or(0.0);
+        let max_w = (bounds.width - 28.0).max(40.0);
+        let w = primary_w.max(sec_w).clamp(36.0, max_w);
+        let h = if line.secondary.is_some() {
+            font_size * 2.02
+        } else {
+            font_size * 1.24
+        };
+        let _ = y;
+        (w, h)
+    }
+
     fn hit_test(&self, bounds: Rectangle, cursor: mouse::Cursor) -> Option<usize> {
         let pos = cursor.position_in(bounds)?;
         let focal_y = bounds.height * 0.36;
-        for (i, line) in self.lyrics.lines.iter().enumerate() {
+        let pad_x = 12.0_f32;
+        for i in 0..self.lyrics.lines.len() {
             let Some(anim) = self.anim.lines.get(i) else {
                 continue;
             };
             let y = focal_y + anim.y_offset;
-            let h = estimate_line_height(line.text.len(), line.secondary.is_some()) - 8.0;
-            if pos.y >= y - 6.0 && pos.y <= y + h {
+            let (tw, th) = self.tight_line_bounds(bounds, i, y);
+            if pos.x >= pad_x - 10.0
+                && pos.x <= pad_x + tw + 14.0
+                && pos.y >= y - 5.0
+                && pos.y <= y + th + 5.0
+            {
                 return Some(i);
             }
         }
@@ -641,13 +713,19 @@ impl<'a, M: Clone> canvas::Program<M> for LyricsCanvas<'a, M> {
             };
 
             if is_hovered {
-                let h = estimate_line_height(line.text.len(), line.secondary.is_some()) - 14.0;
+                let (tw, th) = self.tight_line_bounds(bounds, i, y);
+                let pill_pad_x = 12.0_f32;
+                let pill_pad_y = 6.0_f32;
+                let pill_w = (tw + pill_pad_x * 2.0).min((bounds.width - 4.0).max(40.0));
                 let pill = Path::rounded_rectangle(
-                    Point::new(pad_x - 10.0, y - 6.0),
-                    Size::new((bounds.width - pad_x).max(40.0), h.max(36.0)),
+                    Point::new((pad_x - pill_pad_x).max(0.0), y - pill_pad_y),
+                    Size::new(pill_w, th + pill_pad_y * 2.0),
                     iced::border::Radius::from(10.0),
                 );
-                frame.fill(&pill, Color::from_rgba(1.0, 1.0, 1.0, 0.07 * self.view_alpha));
+                frame.fill(
+                    &pill,
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.065 * self.view_alpha),
+                );
             }
 
             let blur = if self.lyrics_blur { anim.blur_px } else { 0.0 };

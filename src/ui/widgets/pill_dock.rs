@@ -21,6 +21,7 @@ pub struct PillDockProps<'a, M> {
     pub cover_handle: Option<image::Handle>,
     pub palette: AmbientPalette,
     pub glass_intensity: f32,
+    pub window_width: f32,
     pub on_shuffle: M,
     pub on_prev: M,
     pub on_toggle_play: M,
@@ -125,50 +126,74 @@ pub fn pill_dock<'a, M: Clone + 'a>(p: PillDockProps<'a, M>) -> Element<'a, M> {
             .into()
     };
 
+    let is_compact = p.window_width < 880.0;
+    let is_ultra_narrow = p.window_width < 760.0;
+    let title_chars = if is_ultra_narrow {
+        13
+    } else if is_compact {
+        17
+    } else {
+        26
+    };
+    let artist_chars = if is_ultra_narrow {
+        13
+    } else if is_compact {
+        18
+    } else {
+        28
+    };
+
     let mini_meta = column![
-        marquee::marquee_line(p.title, 26, 13.5, theme::TEXT_PRIMARY, true),
-        marquee::marquee_line(p.artist, 28, 12.0, theme::TEXT_SECONDARY, false),
+        marquee::marquee_line(p.title, title_chars, 13.0, theme::TEXT_PRIMARY, true),
+        marquee::marquee_line(p.artist, artist_chars, 11.5, theme::TEXT_SECONDARY, false),
     ]
     .spacing(1);
 
-    let track_actions = row![
-        dock_btn(
-            icons::heart(
-                16.0,
-                if p.favorite {
-                    theme::HEART_RED
-                } else {
-                    theme::TEXT_SECONDARY
-                },
-                p.favorite
-            ),
-            false,
-            p.on_favorite,
-            7
+    let mut track_actions = row![dock_btn(
+        icons::heart(
+            16.0,
+            if p.favorite {
+                theme::HEART_RED
+            } else {
+                theme::TEXT_SECONDARY
+            },
+            p.favorite
         ),
-        dock_btn(
-            icons::hide_track(15.0, theme::TEXT_SECONDARY),
-            false,
-            p.on_hide,
-            7
-        ),
-        dock_btn(
-            icons::more_vert(16.0, theme::TEXT_SECONDARY),
-            false,
-            p.on_more_menu,
-            7
-        ),
-    ]
+        false,
+        p.on_favorite,
+        if is_compact { 6 } else { 7 }
+    )]
     .spacing(2)
     .align_y(Alignment::Center);
 
+    if !is_ultra_narrow {
+        track_actions = track_actions.push(dock_btn(
+            icons::hide_track(15.0, theme::TEXT_SECONDARY),
+            false,
+            p.on_hide,
+            if is_compact { 6 } else { 7 },
+        ));
+    }
+
+    track_actions = track_actions.push(dock_btn(
+        icons::more_vert(16.0, theme::TEXT_SECONDARY),
+        false,
+        p.on_more_menu,
+        if is_compact { 6 } else { 7 },
+    ));
+
     // Tightly group thumbnail + metadata + actions with balanced outer margins
-    // so there is never an awkward stretched void at wide resolutions.
+    // so Heart and Menu remain accessible even on narrow windows (720–820px).
     let center_zone = row![
         Space::with_width(Length::Fill),
-        row![thumb, mini_meta, Space::with_width(14), track_actions]
-            .spacing(10)
-            .align_y(Alignment::Center),
+        row![
+            thumb,
+            mini_meta,
+            Space::with_width(if is_compact { 6.0 } else { 14.0 }),
+            track_actions
+        ]
+        .spacing(if is_compact { 7 } else { 10 })
+        .align_y(Alignment::Center),
         Space::with_width(Length::Fill),
     ]
     .align_y(Alignment::Center)
@@ -252,12 +277,12 @@ pub fn pill_dock<'a, M: Clone + 'a>(p: PillDockProps<'a, M>) -> Element<'a, M> {
         }),
         right_zone,
     ]
-    .spacing(12)
+    .spacing(if is_compact { 8 } else { 12 })
     .align_y(Alignment::Center);
 
     container(dock_row)
         .width(Length::Fill)
-        .padding([10, 14])
+        .padding([10, if is_compact { 10 } else { 14 }])
         .style(move |_theme| theme::glass_dock_style(p.glass_intensity, p.palette))
         .into()
 }

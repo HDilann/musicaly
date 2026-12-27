@@ -613,6 +613,8 @@ impl MusicalyApp {
                 }
             }
             Message::WindowResized(w, h) => {
+                // Reset transient lyrics hover state on resize so highlights never stick.
+                self.lyrics_anim.set_hovered(None);
                 // Only record main-window logical bounds when not in Mini Player and not maximized.
                 if self.active_view != ActiveView::MiniPlayer && !self.config.window.maximized {
                     let cw = w.max(720.0);
@@ -687,6 +689,7 @@ impl MusicalyApp {
 
             Message::SwitchToLibrary => {
                 self.active_view = ActiveView::Library;
+                self.lyrics_anim.set_hovered(None);
                 self.settings_open = false;
                 self.set_popover(ActivePopover::None);
                 self.trigger_view_switch();
@@ -694,6 +697,7 @@ impl MusicalyApp {
             }
             Message::SwitchToNowPlaying => {
                 self.active_view = ActiveView::NowPlaying;
+                self.lyrics_anim.set_hovered(None);
                 self.set_popover(ActivePopover::None);
                 self.trigger_view_switch();
                 if let Some(hwnd) = self.hwnd {
@@ -1136,6 +1140,7 @@ impl MusicalyApp {
                 Task::none()
             }
             Message::LyricScrolled(dy) => {
+                self.lyrics_anim.set_hovered(None);
                 self.lyrics_anim.add_scroll_delta(dy);
                 Task::none()
             }
@@ -1323,6 +1328,7 @@ impl MusicalyApp {
             cover_handle: self.current_cover.clone(),
             palette,
             glass_intensity: self.config.glass_intensity,
+            window_width: self.window_size.0,
             on_shuffle: Message::ToggleShuffle,
             on_prev: Message::PrevTrack,
             on_toggle_play: Message::TogglePlay,
